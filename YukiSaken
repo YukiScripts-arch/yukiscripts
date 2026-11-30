@@ -1,5 +1,3 @@
--- YukiSaken | Forsaken hub for Potassium.
--- Check for table that is shared between executions.
 if not shared then
 	return warn("No shared, no script.")
 end
@@ -326,23 +324,28 @@ do
 		Wall.active = true
 	end
 
-	local function touchingWall(character, root, humanoid)
+	---Normal of the wall in front of or beside the movement, or nil.
+	local function wallNormal(character, root, humanoid)
 		Wall.params.FilterDescendantsInstances = { character }
 		local move = humanoid.MoveDirection
-		local directions = { root.CFrame.LookVector, -root.CFrame.LookVector, root.CFrame.RightVector, -root.CFrame.RightVector }
-		if move.Magnitude > 0.1 then
-			table.insert(directions, 1, move.Unit)
+		local flatMove = Vector3.new(move.X, 0, move.Z)
+		if flatMove.Magnitude < 0.1 then
+			return nil
 		end
-		for _, direction in ipairs(directions) do
-			local flat = Vector3.new(direction.X, 0, direction.Z)
-			if flat.Magnitude > 0.1 then
-				local hit = workspace:Raycast(root.Position, flat.Unit * 2.6, Wall.params)
-				if hit and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
-					return true
+		flatMove = flatMove.Unit
+
+		local best, bestDistance
+		for _, angle in ipairs({ 0, 35, -35, 70, -70 }) do
+			local direction = CFrame.Angles(0, math.rad(angle), 0) * flatMove
+			local hit = workspace:Raycast(root.Position, direction * 2.8, Wall.params)
+			if hit and hit.Instance.CanCollide and math.abs(hit.Normal.Y) < 0.5 then
+				local distance = (hit.Position - root.Position).Magnitude
+				if not best or distance < bestDistance then
+					best, bestDistance = hit.Normal, distance
 				end
 			end
 		end
-		return false
+		return best
 	end
 
 	Movement:AddCheckbox("NoWallSlow", {
@@ -359,7 +362,7 @@ do
 				return
 			end
 
-			Wall.conn = runService.Heartbeat:Connect(function()
+			Wall.conn = runService.Stepped:Connect(function()
 				local character = playersService.LocalPlayer.Character
 				local root = character and character:FindFirstChild("HumanoidRootPart")
 				local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -370,20 +373,43 @@ do
 					return
 				end
 
-				local moving = humanoid.MoveDirection.Magnitude > 0.1
-				if moving and touchingWall(character, root, humanoid) then
-					wallApply(character)
-					local multipliers = workspace:FindFirstChild("SpeedMultipliers", true)
-					if multipliers then
-						for _, child in ipairs(multipliers:GetChildren()) do
-							local name = child.Name:lower()
-							if child:IsA("NumberValue") and (name:find("wall") or name:find("slide") or name:find("friction")) and child.Value < 1 then
-								child.Value = 1
-							end
+				local normal = wallNormal(character, root, humanoid)
+				if not normal then
+					if Wall.active then
+						wallRestore()
+					end
+					return
+				end
+
+				wallApply(character)
+
+				local multipliers = character:FindFirstChild("SpeedMultipliers")
+				if multipliers then
+					for _, child in ipairs(multipliers:GetChildren()) do
+						local name = child.Name:lower()
+						if child:IsA("NumberValue") and (name:find("wall") or name:find("slide") or name:find("friction")) and child.Value < 1 then
+							child.Value = 1
 						end
 					end
-				elseif Wall.active then
-					wallRestore()
+				end
+
+				-- Slide along the wall at full speed.
+				local move = humanoid.MoveDirection
+				local desired = Vector3.new(move.X, 0, move.Z)
+				local into = desired:Dot(normal)
+				if into < 0 then
+					desired = desired - normal * into
+				end
+				if desired.Magnitude < 0.2 then
+					return
+				end
+
+				local velocity = root.AssemblyLinearVelocity
+				local flat = Vector3.new(velocity.X, 0, velocity.Z)
+				local target = humanoid.WalkSpeed * math.min(desired.Magnitude, 1)
+				if flat.Magnitude < target * 0.98 then
+					local direction = desired.Unit * target
+					root.AssemblyLinearVelocity = Vector3.new(direction.X, velocity.Y, direction.Z)
 				end
 			end)
 		end,
@@ -8438,7 +8464,7 @@ do
   local noliTabbox = killerTab:AddLeftTabbox("Noli Abilities")
   local noliSec = noliTabbox:AddTab("Rush")
   local noliNovaSec = noliTabbox:AddTab("Nova")
-  Host.noliTabs = { rush = noliSec, nova = noliNovaSec }
+  Host.noliTabs = { rush = noliSec, nova = noliNovaSec, observant = noliTabbox:AddTab("Observant") }
   local nosTabbox = killerTab:AddLeftTabbox("Nosferatu Abilities")
   local nosMainSec = nosTabbox:AddTab("Bloodhook & Bats")
   local nosAscentSec = nosTabbox:AddTab("Ascension")
@@ -20934,12 +20960,285 @@ track(runService.Heartbeat:Connect(function(delta)
 	config.behindStuds = config.standStuds - speed * slope
 end))
 
+-- Proximity backstab: triggers by distance and angle to the killer.
+local Prox = {
+	enabled = false,
+	dagger = false,
+	debug = false,
+	kind = "Lerp",
+	range = "Behind",
+	proximity = 8,
+	duration = 0.45,
+	behindDistance = 3.5,
+	coneDegrees = 70,
+	fireDelay = 0,
+	snapDelay = 0.25,
+	cooldown = 5,
+	lerpSpeed = 0.55,
+	lastTrigger = 0,
+	aimCount = 0,
+	beam = nil,
+}
+
+---Remove the debug beam.
+function Prox.removeLine()
+	if Prox.beam then
+		pcall(function()
+			Prox.beam:Destroy()
+		end)
+		Prox.beam = nil
+	end
+end
+
+---Draw a beam from the player to the killer.
+function Prox.drawLine(root, killerRoot, valid)
+	if not Prox.debug then
+		Prox.removeLine()
+		return
+	end
+	pcall(function()
+		local first = root:FindFirstChild("__BSAtt0") or Instance.new("Attachment", root)
+		first.Name = "__BSAtt0"
+		local second = killerRoot:FindFirstChild("__BSAtt1") or Instance.new("Attachment", killerRoot)
+		second.Name = "__BSAtt1"
+
+		if not Prox.beam then
+			local beam = Instance.new("Beam")
+			beam.Name = "__BSBeam"
+			beam.FaceCamera = true
+			beam.Width0, beam.Width1 = 0.08, 0.08
+			beam.Segments = 1
+			beam.LightEmission = 1
+			beam.LightInfluence = 0
+			beam.Parent = root
+			Prox.beam = beam
+		end
+
+		Prox.beam.Attachment0 = first
+		Prox.beam.Attachment1 = second
+		Prox.beam.Color = ColorSequence.new(valid and Color3.fromRGB(50, 220, 100) or Color3.fromRGB(220, 80, 60))
+	end)
+end
+
+---The dagger ability button.
+function Prox.daggerButton()
+	local gui = localPlayer:FindFirstChild("PlayerGui")
+	local mainUi = gui and gui:FindFirstChild("MainUI")
+	local container = mainUi and mainUi:FindFirstChild("AbilityContainer")
+	return container and container:FindFirstChild("Dagger")
+end
+
+---Remaining dagger cooldown in seconds, or nil.
+function Prox.daggerCooldown()
+	local button = Prox.daggerButton()
+	if not button then
+		return nil
+	end
+	local object = button:FindFirstChild("CooldownTime") or button:FindFirstChild("Cooldown")
+		or button:FindFirstChildWhichIsA("NumberValue") or button:FindFirstChildWhichIsA("StringValue")
+		or button:FindFirstChild("CooldownLabel") or button:FindFirstChild("Timer") or button:FindFirstChild("CD")
+	if not object then
+		return nil
+	end
+	if object:IsA("TextLabel") or object:IsA("TextBox") then
+		return tonumber(object.Text)
+	end
+	local ok, value = pcall(function()
+		return object.Value
+	end)
+	if ok then
+		return tonumber(value)
+	end
+	return nil
+end
+
+---Press the dagger button.
+function Prox.pressDagger()
+	local button = Prox.daggerButton()
+	if not button then
+		return
+	end
+	pcall(function()
+		button:Activate()
+	end)
+	local ok, list = pcall(function()
+		return getconnections(button.MouseButton1Click)
+	end)
+	if ok and type(list) == "table" then
+		for _, connection in ipairs(list) do
+			pcall(function()
+				connection:Fire()
+			end)
+		end
+	end
+end
+
+---Is the player inside the rear cone of the killer.
+function Prox.isBehind(root, killerRoot, distance)
+	if distance > Prox.proximity or distance < 0.01 then
+		return false
+	end
+	local toPlayer = (root.Position - killerRoot.Position).Unit
+	local dot = toPlayer:Dot(-killerRoot.CFrame.LookVector)
+	return dot >= math.cos(math.rad(Prox.coneDegrees))
+end
+
+---Position behind the killer, facing the same way.
+function Prox.behindCFrame(killerRoot)
+	local cframe = killerRoot.CFrame
+	local position = cframe.Position - cframe.LookVector.Unit * Prox.behindDistance
+	position = Vector3.new(position.X, cframe.Position.Y, position.Z)
+	return CFrame.new(position, position + cframe.LookVector.Unit)
+end
+
+---Move or aim the player for the configured duration.
+function Prox.activate(killer, duration)
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local killerRoot = killer and killer:FindFirstChild("HumanoidRootPart")
+	if not (humanoid and root and killerRoot) or Prox.kind == "No one" then
+		return
+	end
+
+	Prox.aimCount = Prox.aimCount + 1
+	if Prox.aimCount == 1 then
+		pcall(function()
+			humanoid.AutoRotate = false
+		end)
+	end
+
+	local function finish()
+		Prox.aimCount = math.max(0, Prox.aimCount - 1)
+		if Prox.aimCount == 0 then
+			pcall(function()
+				humanoid.AutoRotate = true
+			end)
+		end
+	end
+
+	if Prox.kind == "Teleport" then
+		pcall(function()
+			root.CFrame = Prox.behindCFrame(killerRoot)
+		end)
+		task.delay(duration, finish)
+		return
+	end
+
+	local startedAt = os.clock()
+	local connection
+	connection = runService.Heartbeat:Connect(function()
+		if not alive or os.clock() - startedAt >= duration then
+			connection:Disconnect()
+			finish()
+			return
+		end
+		if not (root.Parent and killerRoot.Parent) then
+			return
+		end
+
+		if Prox.kind == "Lerp" then
+			root.CFrame = root.CFrame:Lerp(Prox.behindCFrame(killerRoot), Prox.lerpSpeed)
+		else
+			-- Aim past the killer so the stab connects with the back.
+			local target = killerRoot.Position + killerRoot.CFrame.LookVector * 2
+			local flat = Vector3.new(target.X, root.Position.Y, target.Z)
+			root.CFrame = root.CFrame:Lerp(CFrame.new(root.Position, flat), Prox.lerpSpeed * 1.8)
+		end
+	end)
+	track(connection)
+end
+
+---Run one trigger: move, press the dagger, then snap before the hitbox.
+function Prox.trigger(killer)
+	Prox.activate(killer, Prox.duration)
+	if Prox.fireDelay > 0 then
+		task.wait(Prox.fireDelay)
+	end
+	if Prox.dagger then
+		Prox.pressDagger()
+	end
+	if Prox.snapDelay <= 0 then
+		return
+	end
+
+	task.wait(Prox.snapDelay)
+	if not alive then
+		return
+	end
+	local killerRoot = killer:FindFirstChild("HumanoidRootPart")
+	local character = localPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (killerRoot and root) then
+		return
+	end
+
+	if Prox.range == "Around" then
+		root.CFrame = CFrame.new(root.Position, Vector3.new(killerRoot.Position.X, root.Position.Y, killerRoot.Position.Z))
+	else
+		local behind = Prox.behindCFrame(killerRoot).Position
+		root.CFrame = CFrame.new(Vector3.new(behind.X, root.Position.Y, behind.Z), Vector3.new(behind.X, root.Position.Y, behind.Z) + killerRoot.CFrame.LookVector.Unit)
+	end
+end
+
+task.spawn(function()
+	while alive do
+		task.wait(0.05)
+		if not Prox.enabled or Prox.kind == "No one" then
+			if Prox.beam then
+				Prox.removeLine()
+			end
+			continue
+		end
+
+		local players = workspaceService:FindFirstChild("Players")
+		local folder = players and players:FindFirstChild("Killers")
+		local character = localPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not (folder and root) then
+			continue
+		end
+
+		local triggered = false
+		for _, killer in ipairs(folder:GetChildren()) do
+			local killerRoot = killer:FindFirstChild("HumanoidRootPart")
+			local humanoid = killer:FindFirstChildWhichIsA("Humanoid")
+			if triggered or not (killerRoot and humanoid and humanoid.Health > 0) then
+				continue
+			end
+
+			local distance = (killerRoot.Position - root.Position).Magnitude
+			if distance > Prox.proximity then
+				Prox.removeLine()
+				continue
+			end
+
+			local valid = Prox.range == "Around" or Prox.isBehind(root, killerRoot, distance)
+			Prox.drawLine(root, killerRoot, valid)
+
+			if valid and os.clock() - Prox.lastTrigger >= Prox.cooldown then
+				local remaining = Prox.daggerCooldown()
+				if not (remaining and remaining > 0.1) then
+					Prox.lastTrigger = os.clock()
+					triggered = true
+					task.spawn(Prox.trigger, killer)
+				end
+			end
+		end
+
+		if not triggered and not Prox.debug then
+			Prox.removeLine()
+		end
+	end
+end)
+
 -- UI.
 do
 	local survTab = Host.Tabs.Survivors
 	local tabbox = survTab:AddLeftTabbox("Two Time")
 	local stab = tabbox:AddTab("Backstab")
 	local dash = tabbox:AddTab("Dashstab")
+	local prox = tabbox:AddTab("Proximity")
 
 	stab:AddToggle("tt_enabled", {
 		Text = "Auto Backstab",
@@ -21037,6 +21336,87 @@ do
 		end,
 	})
 
+	prox:AddToggle("tt_proxEnabled", {
+		Text = "Proximity Backstab",
+		Default = false,
+		Callback = function(value)
+			Prox.enabled = value
+			if not value then
+				Prox.removeLine()
+			end
+		end,
+	})
+	prox:AddToggle("tt_proxDagger", {
+		Text = "Auto Stab on Backstab",
+		Default = false,
+		Callback = function(value)
+			Prox.dagger = value
+		end,
+	})
+	prox:AddToggle("tt_proxDebug", {
+		Text = "Debug Line",
+		Default = false,
+		Callback = function(value)
+			Prox.debug = value
+			if not value then
+				Prox.removeLine()
+			end
+		end,
+	})
+	prox:AddDropdown("tt_proxType", {
+		Text = "Backstab Type",
+		Values = { "Lerp", "Teleport", "Aim", "No one" },
+		Default = "Lerp",
+		Multi = false,
+		Callback = function(value)
+			Prox.kind = value
+		end,
+	})
+	prox:AddDropdown("tt_proxRange", {
+		Text = "Range Mode",
+		Values = { "Around", "Behind" },
+		Default = "Behind",
+		Multi = false,
+		Callback = function(value)
+			Prox.range = value
+		end,
+	})
+	prox:AddSlider("tt_proxRangeStuds", {
+		Text = "Detection Range",
+		Min = 1, Max = 30, Default = Prox.proximity, Rounding = 0,
+		Callback = function(value)
+			Prox.proximity = value
+		end,
+	})
+	prox:AddSlider("tt_proxBehind", {
+		Text = "Behind Distance",
+		Min = 0.5, Max = 10, Default = Prox.behindDistance, Rounding = 1,
+		Callback = function(value)
+			Prox.behindDistance = value
+		end,
+	})
+	prox:AddSlider("tt_proxCone", {
+		Text = "Behind Cone Angle",
+		Min = 10, Max = 180, Default = Prox.coneDegrees, Rounding = 0, Suffix = " deg",
+		Callback = function(value)
+			Prox.coneDegrees = value
+		end,
+	})
+	prox:AddSlider("tt_proxFire", {
+		Text = "Remote Fire Delay",
+		Min = 0, Max = 0.5, Default = Prox.fireDelay, Rounding = 2, Suffix = " s",
+		Callback = function(value)
+			Prox.fireDelay = value
+		end,
+	})
+	prox:AddSlider("tt_proxSnap", {
+		Text = "Aim Snap Delay",
+		Min = 0, Max = 0.3, Default = Prox.snapDelay, Rounding = 2, Suffix = " s",
+		Callback = function(value)
+			Prox.snapDelay = value
+		end,
+	})
+
 	Host.survPanels = Host.survPanels or {}
 	Host.survPanels["Two Time"] = { tabbox = tabbox, first = stab }
 	if Host.survRefresh then
@@ -21047,6 +21427,8 @@ end
 table.insert(Host.cleanup, function()
 	alive = false
 	config.enabled, config.dashstab, config.autoStuds = false, false, false
+	Prox.enabled = false
+	Prox.removeLine()
 	flags.active, flags.directStart, flags.directEnd = false, false, false
 
 	if hooked then
@@ -22924,6 +23306,9 @@ end
 
 ---Is the last input a touch or a gamepad.
 local function rushToggleInput()
+	if tog("NoliNonHold") then
+		return true
+	end
 	local inputType = game:GetService("UserInputService"):GetLastInputType()
 	if inputType == Enum.UserInputType.Touch then
 		return true
@@ -23012,6 +23397,174 @@ local rushConnection = runService.Heartbeat:Connect(function()
 		end
 	end
 end)
+
+-- Noli: jump while Void Rush is charging or dashing.
+local RushJump = { gui = nil, button = nil, lastAt = 0, maid = {} }
+
+---Try to jump now, only while the Void Rush is active.
+function RushJump.jump()
+	if Host.unloaded or not tog("NoliRushJump") or os.clock() - RushJump.lastAt < 0.25 then
+		return
+	end
+	if not rushActive(getMyActor()) then
+		return
+	end
+
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not (humanoid and root) or humanoid.Health <= 0 then
+		return
+	end
+
+	local grounded = humanoid.FloorMaterial ~= Enum.Material.Air
+	if not grounded then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { character }
+		grounded = workspaceService:Raycast(root.Position, Vector3.new(0, -(humanoid.HipHeight + root.Size.Y * 0.5 + 0.6), 0), params) ~= nil
+	end
+	if not grounded then
+		return
+	end
+
+	RushJump.lastAt = os.clock()
+	local power = math.clamp(tonumber(opt("NoliRushJumpPower", 50)) or 50, 1, 200)
+	pcall(function()
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+		humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+	end)
+	local velocity = root.AssemblyLinearVelocity
+	root.AssemblyLinearVelocity = Vector3.new(velocity.X, power, velocity.Z)
+end
+
+---Build the touch jump button on the right side of the screen.
+function RushJump.build()
+	local userInput = game:GetService("UserInputService")
+	local holder
+	pcall(function()
+		holder = (typeof(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+	end)
+	if not holder then
+		holder = localPlayer:FindFirstChildOfClass("PlayerGui")
+	end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "YukiRushJump"
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 50
+	gui.Enabled = false
+	gui.Parent = holder
+
+	local camera = workspaceService.CurrentCamera
+	local side = math.clamp(math.floor((camera and camera.ViewportSize.Y or 400) * 0.13), 50, 90)
+
+	local button = Instance.new("TextButton")
+	button.Name = "Jump"
+	button.AnchorPoint = Vector2.new(1, 0.5)
+	button.Position = UDim2.new(1, -24, 0.5, 0)
+	button.Size = UDim2.fromOffset(side, side)
+	button.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	button.TextColor3 = Color3.fromRGB(255, 255, 255)
+	button.Font = Enum.Font.GothamBold
+	button.TextSize = math.floor(side * 0.3)
+	button.Text = "JUMP"
+	button.AutoButtonColor = false
+	button.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = button
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 2
+	stroke.Parent = button
+
+	button.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			RushJump.jump()
+		end
+	end)
+
+	RushJump.gui, RushJump.button, RushJump.stroke = gui, button, stroke
+	RushJump.touch = userInput.TouchEnabled
+end
+
+---Apply the transparency slider and visibility.
+function RushJump.refresh()
+	local button = RushJump.button
+	if not button then
+		return
+	end
+	local alpha = math.clamp((tonumber(opt("NoliRushJumpAlpha", 50)) or 50) / 100, 0, 1)
+	button.BackgroundTransparency = alpha
+	button.TextTransparency = alpha * 0.6
+	RushJump.stroke.Transparency = math.clamp(alpha + 0.1, 0, 1)
+	RushJump.gui.Enabled = RushJump.touch == true and tog("NoliRushJump") and not Host.unloaded
+end
+
+pcall(RushJump.build)
+
+-- Space on PC, kept even if the game blocks the default jump.
+table.insert(RushJump.maid, game:GetService("UserInputService").InputBegan:Connect(function(input, processed)
+	if input.KeyCode == Enum.KeyCode.Space and not processed then
+		RushJump.jump()
+	end
+end))
+table.insert(RushJump.maid, game:GetService("UserInputService").JumpRequest:Connect(RushJump.jump))
+table.insert(RushJump.maid, runService.Heartbeat:Connect(function()
+	RushJump.refresh()
+	if not Host.unloaded and tog("NoliRushJump") and rushActive(getMyActor()) then
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			pcall(function()
+				humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+			end)
+		end
+	end
+end))
+
+-- Noli: noclip while the Void Rush is charging or dashing.
+local RushClip = { saved = {}, active = false }
+
+---Give the collisions back.
+function RushClip.restore()
+	for part, canCollide in pairs(RushClip.saved) do
+		if part.Parent then
+			pcall(function()
+				part.CanCollide = canCollide
+			end)
+		end
+	end
+	RushClip.saved = {}
+	RushClip.active = false
+end
+
+table.insert(RushClip, runService.Stepped:Connect(function()
+	local wanted = not Host.unloaded and tog("NoliRushNoclip") and rushActive(getMyActor())
+	if not wanted then
+		if RushClip.active then
+			RushClip.restore()
+		end
+		return
+	end
+
+	local character = localPlayer.Character
+	if not character then
+		return
+	end
+	RushClip.active = true
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if RushClip.saved[part] == nil then
+				RushClip.saved[part] = part.CanCollide
+			end
+			part.CanCollide = false
+		end
+	end
+end))
 
 -- Noli: Nova silent aim, answers the client invoke that asks for the aim position.
 local Nova = {
@@ -23578,9 +24131,402 @@ task.spawn(function()
 	end
 end)
 
+-- Change Username: replaces your name in every visible text.
+local Alias = { real = {}, fake = nil, originals = setmetatable({}, { __mode = "k" }), maid = {}, display = nil, hooked = setmetatable({}, { __mode = "k" }), watched = setmetatable({}, { __mode = "k" }) }
+
+---Escape a string for use as a plain pattern.
+function Alias.escape(text)
+	return (text:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+end
+
+---Generate a random username.
+function Alias.random()
+	local first = { "Shadow", "Crimson", "Silent", "Frost", "Lunar", "Ember", "Rogue", "Pixel", "Cobalt", "Velvet", "Nova", "Echo" }
+	local second = { "Fox", "Wolf", "Raven", "Tiger", "Viper", "Ghost", "Falcon", "Panda", "Otter", "Drake", "Lynx", "Moth" }
+	return first[math.random(#first)] .. second[math.random(#second)] .. tostring(math.random(100, 9999))
+end
+
+---Replace the real names inside one text object.
+function Alias.apply(object)
+	if not Alias.fake then
+		return
+	end
+	local ok, text = pcall(function()
+		return object.Text
+	end)
+	if not ok or type(text) ~= "string" or text == "" or text == Alias.fake then
+		return
+	end
+
+	local result = text
+	for _, name in ipairs(Alias.real) do
+		if result:find(name, 1, true) then
+			result = result:gsub(Alias.escape(name), (Alias.fake:gsub("%%", "%%%%")))
+		end
+	end
+	if result ~= text then
+		if Alias.originals[object] == nil then
+			Alias.originals[object] = text
+		end
+		pcall(function()
+			object.Text = result
+		end)
+	end
+end
+
+---Is this object a text element.
+function Alias.isText(object)
+	return object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox")
+end
+
+---Roots that can hold text with the player name.
+function Alias.roots()
+	local roots = {}
+	local gui = localPlayer:FindFirstChildOfClass("PlayerGui")
+	if gui then
+		table.insert(roots, gui)
+	end
+	pcall(function()
+		table.insert(roots, game:GetService("CoreGui"))
+	end)
+	local playersFolder = workspaceService:FindFirstChild("Players")
+	if playersFolder then
+		table.insert(roots, playersFolder)
+	end
+	return roots
+end
+
+---Put every changed text back.
+function Alias.restore()
+	for object, original in pairs(Alias.originals) do
+		pcall(function()
+			object.Text = original
+		end)
+	end
+	Alias.originals = setmetatable({}, { __mode = "k" })
+	local humanoid = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if humanoid and Alias.display then
+		pcall(function()
+			humanoid.DisplayName = Alias.display
+		end)
+	end
+end
+
+---Replace the name in a text object and keep it replaced when the game rewrites it.
+function Alias.hook(object)
+	if Alias.hooked[object] then
+		Alias.apply(object)
+		return
+	end
+	Alias.hooked[object] = true
+	Alias.apply(object)
+	table.insert(Alias.maid, object:GetPropertyChangedSignal("Text"):Connect(function()
+		Alias.apply(object)
+	end))
+end
+
+---Hook the texts of a root in small batches so the game never stutters.
+function Alias.scan(root, token)
+	local list = root:GetDescendants()
+	for index, object in ipairs(list) do
+		if token ~= Alias.token or Host.unloaded then
+			return
+		end
+		if Alias.isText(object) then
+			Alias.hook(object)
+		end
+		if index % 150 == 0 then
+			task.wait()
+		end
+	end
+end
+
+---Set the new username and start watching for new texts.
+function Alias.set(fake)
+	Alias.restore()
+	Alias.token = (Alias.token or 0) + 1
+	local token = Alias.token
+	Alias.fake = fake
+	Alias.real = { localPlayer.Name, localPlayer.DisplayName }
+
+	local humanoid = localPlayer.Character and localPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		Alias.display = Alias.display or humanoid.DisplayName
+		pcall(function()
+			humanoid.DisplayName = fake
+		end)
+	end
+
+	for _, root in ipairs(Alias.roots()) do
+		task.spawn(Alias.scan, root, token)
+		if not Alias.watched[root] then
+			Alias.watched[root] = true
+			table.insert(Alias.maid, root.DescendantAdded:Connect(function(object)
+				if Alias.fake and Alias.isText(object) then
+					task.defer(Alias.hook, object)
+				end
+			end))
+		end
+	end
+end
+
+-- Noli: Observant teleport to a generator.
+local Obs = { fired = false, firedAt = 0, lastScan = 0 }
+
+---Generators of the map, fake ones excluded.
+function Obs.generators()
+	local map = workspaceService:FindFirstChild("Map")
+	local ingame = map and map:FindFirstChild("Ingame")
+	local container = ingame and ingame:FindFirstChild("Map")
+	local list = {}
+	if container then
+		for _, child in ipairs(container:GetChildren()) do
+			if child.Name == "Generator" then
+				table.insert(list, child)
+			end
+		end
+	end
+	return list
+end
+
+---Count living survivors around a point.
+function Obs.survivorsNear(position, radius)
+	local playersFolder = workspaceService:FindFirstChild("Players")
+	local folder = playersFolder and playersFolder:FindFirstChild("Survivors")
+	local count = 0
+	if folder then
+		for _, model in ipairs(folder:GetChildren()) do
+			local root = model:FindFirstChild("HumanoidRootPart")
+			local humanoid = model:FindFirstChildOfClass("Humanoid")
+			if model ~= localPlayer.Character and root and humanoid and humanoid.Health > 0
+				and (root.Position - position).Magnitude <= radius then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+
+---Send the teleport request for a generator.
+function Obs.teleport(generator)
+	local name = localPlayer.Name .. "ObservantTeleport"
+	if remoteEvent then
+		local ok = pcall(function()
+			remoteEvent:FireServer(name, { generator })
+		end)
+		if ok then
+			return
+		end
+	end
+	if network and type(network.FireServerConnection) == "function" then
+		pcall(network.FireServerConnection, network, name, "REMOTE_EVENT", generator)
+	end
+end
+
+---Survivors in the round, as label and username.
+function Obs.roster()
+	local playersFolder = workspaceService:FindFirstChild("Players")
+	local folder = playersFolder and playersFolder:FindFirstChild("Survivors")
+	local list = {}
+	if folder then
+		for _, model in ipairs(folder:GetChildren()) do
+			local owner = playersService:GetPlayerFromCharacter(model)
+			if owner and owner ~= localPlayer then
+				local character = tostring(model:GetAttribute("CharacterName") or model.Name)
+				table.insert(list, { label = character .. " (" .. owner.Name .. ")", model = model, user = owner.Name })
+			end
+		end
+	end
+	table.sort(list, function(left, right)
+		return left.label < right.label
+	end)
+	return list
+end
+
+---Pick the generator to teleport to, or nil.
+function Obs.pick(actor)
+	local root = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return nil
+	end
+	local config = actor.Config
+	local minDistance = config and tonumber(config.ObservantMinDistance) or 0
+	local radius = tonumber(opt("NoliObsRadius", 8)) or 8
+
+	local candidates = {}
+	for _, generator in ipairs(Obs.generators()) do
+		local position = generator:GetPivot().Position
+		if (position - root.Position).Magnitude >= minDistance then
+			table.insert(candidates, { generator = generator, position = position })
+		end
+	end
+	if #candidates == 0 then
+		return nil
+	end
+
+	if tog("NoliObsNear") then
+		local selected = opt("NoliObsTarget", "None")
+		if type(selected) == "string" and selected ~= "None" then
+			local user = selected:match("%((.-)%)$")
+			for _, entry in ipairs(Obs.roster()) do
+				local targetRoot = entry.user == user and entry.model:FindFirstChild("HumanoidRootPart")
+				if targetRoot then
+					local nearest, nearestDistance
+					for _, item in ipairs(candidates) do
+						local distance = (item.position - targetRoot.Position).Magnitude
+						if distance <= radius and (not nearest or distance < nearestDistance) then
+							nearest, nearestDistance = item.generator, distance
+						end
+					end
+					if nearest then
+						return nearest
+					end
+				end
+			end
+			return tog("NoliObsRandom") and candidates[math.random(#candidates)].generator or nil
+		end
+
+		local best, bestCount, bestDistance
+		for _, item in ipairs(candidates) do
+			local count = Obs.survivorsNear(item.position, radius)
+			local distance = (item.position - root.Position).Magnitude
+			if count > 0 and (not best or count > bestCount or (count == bestCount and distance < bestDistance)) then
+				best, bestCount, bestDistance = item.generator, count, distance
+			end
+		end
+		if best then
+			return best
+		end
+	end
+
+	if tog("NoliObsRandom") then
+		return candidates[math.random(#candidates)].generator
+	end
+	return nil
+end
+
+table.insert(Obs, runService.Heartbeat:Connect(function()
+	if Host.unloaded or not (tog("NoliObsNear") or tog("NoliObsRandom")) then
+		Obs.fired, Obs.startedAt = false, nil
+		return
+	end
+
+	local actor = getMyActor()
+	local behavior = actor and actor.Behavior
+	if not (behavior and behavior.Observing) then
+		Obs.fired, Obs.startedAt = false, nil
+		return
+	end
+
+	local now = os.clock()
+	Obs.startedAt = Obs.startedAt or now
+	if behavior.SelectedObservantButton or now - Obs.startedAt < 0.3 then
+		return
+	end
+
+	-- Retry when the server did not end the observing after a request.
+	if Obs.fired and now - Obs.firedAt < 0.8 then
+		return
+	end
+	if now - Obs.lastScan < 0.1 then
+		return
+	end
+	Obs.lastScan = now
+
+	local generator = Obs.pick(actor)
+	if generator then
+		Obs.fired, Obs.firedAt = true, now
+		Obs.teleport(generator)
+	end
+end))
+
+-- Keep the survivor selector up to date.
+task.spawn(function()
+	local lastKey = ""
+	while not Host.unloaded do
+		task.wait(2)
+		local dropdown = Library.Options.NoliObsTarget
+		if dropdown then
+			local values, names = { "None" }, {}
+			for _, entry in ipairs(Obs.roster()) do
+				table.insert(values, entry.label)
+				table.insert(names, entry.label)
+			end
+			local key = table.concat(values, "|")
+			if key ~= lastKey then
+				lastKey = key
+				pcall(function()
+					dropdown:SetValues(values)
+					if dropdown.Value ~= "None" and not table.find(values, dropdown.Value) then
+						dropdown:SetValue("None")
+					end
+				end)
+			end
+		end
+	end
+end)
+
 -- Noli UI.
 local noliTabs = Host.noliTabs
 if noliTabs then
+	noliTabs.rush:AddToggle("NoliNonHold", {
+		Text = "Non-Holdable Void Rush",
+		Default = false,
+		Tooltip = "Press the Void Rush key once to start and again to stop. No need to hold it.",
+	})
+	noliTabs.rush:AddToggle("NoliRushNoclip", {
+		Text = "Void Rush Noclip",
+		Default = false,
+		Tooltip = "Removes your collisions from the start to the end of the Void Rush.",
+	})
+	noliTabs.rush:AddToggle("NoliRushJump", {
+		Text = "Jump While Void Rush",
+		Default = false,
+		Tooltip = "Lets you jump from the start to the end of the Void Rush. Space on PC, a button on mobile.",
+	})
+	noliTabs.rush:AddSlider("NoliRushJumpPower", {
+		Text = "Jump Power",
+		Min = 10,
+		Max = 200,
+		Default = 50,
+		Rounding = 0,
+	})
+	noliTabs.rush:AddSlider("NoliRushJumpAlpha", {
+		Text = "Jump Button Transparency",
+		Min = 0,
+		Max = 100,
+		Default = 50,
+		Rounding = 0,
+		Suffix = "%",
+	})
+
+	if noliTabs.observant then
+		noliTabs.observant:AddToggle("NoliObsNear", {
+			Text = "Observant TP to Players",
+			Default = false,
+			Tooltip = "While observing, teleports to a generator that has a survivor nearby.",
+		})
+		noliTabs.observant:AddSlider("NoliObsRadius", {
+			Text = "Generator Radius",
+			Min = 5,
+			Max = 40,
+			Default = 8,
+			Rounding = 0,
+		})
+		noliTabs.observant:AddDropdown("NoliObsTarget", {
+			Text = "Target Survivor",
+			Values = { "None" },
+			Default = "None",
+			Multi = false,
+			Tooltip = "Teleports to the generator where this survivor is. None uses any survivor.",
+		})
+		noliTabs.observant:AddToggle("NoliObsRandom", {
+			Text = "Observant Random TP",
+			Default = false,
+			Tooltip = "Teleports instantly to a random generator as soon as you start observing.",
+		})
+	end
+
 	noliTabs.nova:AddToggle("NoliNovaAim", {
 		Text = "Nova Silent Aim",
 		Default = false,
@@ -23601,6 +24547,22 @@ if noliTabs then
 	})
 end
 
+
+-- Change Username UI.
+do
+	local box = Host.Tabs.General:AddRightGroupbox("Change Username", "user")
+	box:AddInput("AliasName", { Text = "Username", Placeholder = "Empty for random" })
+	box:AddButton({
+		Text = "Change Username",
+		Func = function()
+			local typed = tostring(opt("AliasName", "") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			local name = typed ~= "" and typed or Alias.random()
+			Alias.set(name)
+			Host.notify("Username", "Now showing as " .. name)
+		end,
+	})
+end
+
 -- Cleanup.
 table.insert(Host.cleanup, function()
 	for _, connection in ipairs(Ck.maid) do
@@ -23613,6 +24575,34 @@ table.insert(Host.cleanup, function()
 		rushConnection:Disconnect()
 	end)
 	removeRushProxy()
+	for _, connection in ipairs(RushClip) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	RushClip.restore()
+	for _, connection in ipairs(Obs) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	for _, connection in ipairs(Alias.maid) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	Alias.fake = nil
+	Alias.restore()
+	for _, connection in ipairs(RushJump.maid) do
+		pcall(function()
+			connection:Disconnect()
+		end)
+	end
+	if RushJump.gui then
+		pcall(function()
+			RushJump.gui:Destroy()
+		end)
+	end
 	pcall(function()
 		Nova.heartbeat:Disconnect()
 	end)
