@@ -26,6 +26,22 @@ local realRequire = require
 -- Shared object handed to every feature module.
 local Host = { cleanup = {}, Tabs = {}, unloaded = false, mute = function() end }
 
+-- Ping cached from the executor thread; game threads lack capability to read stats.
+Host.pingCache = 0
+function Host.pingMs()
+	return Host.pingCache
+end
+task.spawn(function()
+	local statsItem
+	while not Host.unloaded do
+		pcall(function()
+			statsItem = statsItem or game:GetService("Stats").Network.ServerStatsItem["Data Ping"]
+			Host.pingCache = statsItem:GetValue()
+		end)
+		task.wait(0.25)
+	end
+end)
+
 ---Fetch a URL body through the executor request function.
 ---@param url string
 ---@return string?
@@ -384,7 +400,9 @@ do
 				wallApply(character)
 
 				local multipliers = character:FindFirstChild("SpeedMultipliers")
-				if multipliers then
+				local nowClock = os.clock()
+				if multipliers and nowClock - (Wall.lastScan or 0) >= 0.25 then
+					Wall.lastScan = nowClock
 					for _, child in ipairs(multipliers:GetChildren()) do
 						local name = child.Name:lower()
 						if child:IsA("NumberValue") and (name:find("wall") or name:find("slide") or name:find("friction")) and child.Value < 1 then
@@ -1011,7 +1029,7 @@ local function UpdateGenerators()
     for _, o in ipairs(gm:GetChildren()) do if o.Name == "Generator" then table.insert(g, o) end end
     Forsaken.RoundGenerators = g
 end
-task.spawn(function() while true do task.wait(0.5); UpdateGenerators() end end)
+task.spawn(function() while true do task.wait(1); UpdateGenerators() end end)
 
 local espEnabled = {Generator=false, Killer=false, Survivor=false, Item=false, Gear=false, Cooldown=false, OutlineOnly=false, NoOutline=false}
 local espColors = {Generator=Color3.fromRGB(221,51,255), Killer=Color3.fromRGB(255,0,0), Survivor=Color3.fromRGB(0,0,255), Item=Color3.fromRGB(0,255,255), Gear=Color3.fromRGB(255,165,0)}
@@ -3351,7 +3369,7 @@ abPing.conn = runService.Heartbeat:Connect(function()
   abPing.clock = now
 
   local okPing, raw = pcall(function()
-    return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+    return Host.pingMs()
   end)
   if not (okPing and type(raw) == "number" and raw > 0) then
     return
@@ -3538,7 +3556,7 @@ local function antiBaitCheck(killer, myHrp)
 
   -- Predict the killer position by half the ping so the checks match the server view.
   local okPing, pingMs = pcall(function()
-    return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+    return Host.pingMs()
   end)
   local lead = (abPing.seeded and abPing.ms() or ((okPing and type(pingMs) == "number") and pingMs or 0))
   lead = math.clamp(lead, 0, 600) / 2000 + abPing.extra()
@@ -11606,7 +11624,17 @@ do
     return false
   end
 
+  local ensureHDecGuiInner
   local function ensureHDecGui()
+    local identity = getthreadidentity and getthreadidentity() or 8
+    if setthreadidentity and identity < 5 then pcall(setthreadidentity, 8) end
+    local ok, bb, lbl = pcall(ensureHDecGuiInner)
+    if setthreadidentity and identity < 5 then pcall(setthreadidentity, identity) end
+    if not ok then return nil, nil end
+    return bb, lbl
+  end
+
+  ensureHDecGuiInner = function()
     if hdec.gui and hdec.gui.Parent and hdec.bb and hdec.bb.Parent and hdec.lbl then
       return hdec.bb, hdec.lbl
     end
@@ -11845,6 +11873,7 @@ do
       end
 
       local bb, lbl = ensureHDecGui()
+      if not bb then return end
       if bb.Adornee ~= adornee then
         bb.Adornee = adornee
       end
@@ -16380,7 +16409,7 @@ end
 ---Current ping in seconds.
 local function getPing()
 	local ok, value = pcall(function()
-		return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+		return Host.pingMs()
 	end)
 	return ok and type(value) == "number" and math.clamp(value / 1000, 0, 0.5) or 0.1
 end
@@ -21212,7 +21241,7 @@ end
 ---Current network ping in milliseconds.
 local function getPing()
 	local ok, value = pcall(function()
-		return statsService.Network.ServerStatsItem["Data Ping"]:GetValue()
+		return Host.pingMs()
 	end)
 	if ok and value then
 		return value
@@ -23976,8 +24005,13 @@ table.insert(RushJump.maid, game:GetService("UserInputService").InputBegan:Conne
 	end
 end))
 table.insert(RushJump.maid, game:GetService("UserInputService").JumpRequest:Connect(RushJump.jump))
-table.insert(RushJump.maid, runService.Heartbeat:Connect(function()
-	RushJump.refresh()
+RushJump.acc = 0
+table.insert(RushJump.maid, runService.Heartbeat:Connect(function(dt)
+	RushJump.acc = RushJump.acc + dt
+	if RushJump.acc >= 0.2 then
+		RushJump.acc = 0
+		RushJump.refresh()
+	end
 	if not Host.unloaded and tog("NoliRushJump") and rushActive(getMyActor()) then
 		local character = localPlayer.Character
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -24491,7 +24525,7 @@ function Nova.getPing()
 	if now - Nova.pingAt >= 0.25 then
 		Nova.pingAt = now
 		local ok, ms = pcall(function()
-			return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+			return Host.pingMs()
 		end)
 		if ok and type(ms) == "number" and ms == ms then
 			Nova.ping = math.clamp(ms / 1000, 0.03, 0.45)
@@ -24963,10 +24997,16 @@ function Nova.invoke(request, ...)
 	end
 end
 
-Nova.heartbeat = runService.Heartbeat:Connect(function()
+Nova.acc = 0
+Nova.heartbeat = runService.Heartbeat:Connect(function(dt)
 	if Host.unloaded or not (tog("NoliNovaAim") or tog("CKCorruptAim") or tog("CKWsoAim")) then
 		return
 	end
+	Nova.acc = Nova.acc + dt
+	if Nova.acc < 0.033 then
+		return
+	end
+	Nova.acc = 0
 	local character = localPlayer.Character
 	if character then
 		Nova.eachSurvivor(character, Nova.sample)
