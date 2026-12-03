@@ -16426,87 +16426,16 @@ end
 local lastHandled = { time = 0, name = "" }
 local AIM_GUN_ID = "133491532453922"
 
-local chanceState = { pending = false, token = 0, spin = nil }
-local CHANCE_SPIN_DELAY = 0.2
-local CHANCE_AIM_DELAY = 0.6
-
----Cancel any pending Chance delayed actions.
-local function cancelChanceShot()
-	chanceState.token += 1
-	chanceState.pending = false
-	if chanceState.spin then
-		chanceState.spin:Disconnect()
-		chanceState.spin = nil
-	end
-end
-
----Standalone full turn used before the aim lock takes over.
----@param duration number
-local function spinChance(duration)
-	local _, root, humanoid = getSelf()
-	if not root then
-		return
-	end
-
-	if chanceState.spin then
-		chanceState.spin:Disconnect()
-	end
-
-	local look = root.CFrame.LookVector
-	local startYaw = math.atan2(-look.X, -look.Z)
-	local startTime = os.clock()
-	local previousRotate = humanoid.AutoRotate
-	humanoid.AutoRotate = false
-
-	local connection
-	connection = runService.RenderStepped:Connect(function()
-		local _, currentRoot, currentHumanoid = getSelf()
-		local alpha = (os.clock() - startTime) / duration
-		if not alive or not currentRoot or aimState.target or alpha >= 1 then
-			connection:Disconnect()
-			if chanceState.spin == connection then
-				chanceState.spin = nil
-			end
-			if currentHumanoid and not aimState.target then
-				currentHumanoid.AutoRotate = previousRotate
-			end
-			return
-		end
-		currentRoot.CFrame = CFrame.new(currentRoot.Position) * CFrame.Angles(0, startYaw + alpha * math.pi * 2, 0)
-	end)
-	chanceState.spin = connection
-end
-
----Start the Chance One Shot: spin at 0.2s, aim lock at 0.6s.
+---Start the Chance aim lock for the One Shot ability.
 local function startChanceShot()
-	if chanceState.pending or os.clock() < aimState.untilTime then
+	if os.clock() < aimState.untilTime then
 		return
 	end
 
-	chanceState.pending = true
-	chanceState.token += 1
-	local token = chanceState.token
-	local useCamera = config.aimMethod:find("Camera", 1, true) ~= nil
-
-	if config.shot360 then
-		task.delay(CHANCE_SPIN_DELAY, function()
-			if alive and chanceState.token == token then
-				spinChance(math.min(config.spinTime, CHANCE_AIM_DELAY - CHANCE_SPIN_DELAY - 0.02))
-			end
-		end)
+	local entry = pickKiller(100, false, config.chancePredict)
+	if entry then
+		startAim(entry, config.chanceAimTime, config.chancePredict, config.shot360 and config.spinTime or nil, config.aimMethod:find("Camera", 1, true) ~= nil)
 	end
-
-	task.delay(CHANCE_AIM_DELAY, function()
-		if not alive or chanceState.token ~= token then
-			return
-		end
-
-		chanceState.pending = false
-		local entry = pickKiller(100, false, config.chancePredict)
-		if entry then
-			startAim(entry, math.max(config.chanceAimTime - CHANCE_AIM_DELAY, 0.4), config.chancePredict, nil, useCamera)
-		end
-	end)
 end
 
 local Slash = { busy = false, lastAt = 0, effect = nil }
@@ -16664,9 +16593,6 @@ local function watchAnimator(character)
 		startChanceShot()
 
 		animTrack.Stopped:Once(function()
-			if chanceState.pending then
-				cancelChanceShot()
-			end
 			if alive then
 				holdAimAfterShot()
 			end
