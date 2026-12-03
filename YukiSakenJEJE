@@ -16177,8 +16177,9 @@ local function isRole(name)
 		return false
 	end
 
+	local wanted = name:lower()
 	local base = tostring(character:GetAttribute("CharacterName") or character.Name):gsub("^[!#]", ""):lower()
-	if base:sub(1, #name) == name:lower() then
+	if base:sub(1, #wanted) == wanted or character.Name:gsub("^[!#]", ""):lower():sub(1, #wanted) == wanted then
 		return true
 	end
 
@@ -16519,6 +16520,9 @@ local function inspectFire(...)
 		pcall(holdAimAfterShot)
 
 		-- Hitbox storing: keep the shot and release it after the delay.
+		if config.releasing then
+			return false
+		end
 		if config.chanceStore then
 			task.delay(config.chanceStoreDelay, function()
 				if not alive or not remote then
@@ -16527,7 +16531,11 @@ local function inspectFire(...)
 				local _, root = getSelf()
 				if root then
 					local look = root.CFrame.LookVector
-					remote:FireServer(first, { Vector3.new(look.X, look.Y, look.Z) })
+					config.releasing = true
+					pcall(function()
+						remote:FireServer(first, { Vector3.new(look.X, look.Y, look.Z) })
+					end)
+					config.releasing = false
 				end
 			end)
 			return true
@@ -16539,15 +16547,6 @@ local function inspectFire(...)
 	if name then
 		pcall(onUserAbility, name)
 
-		if name == "PlasmaBeam" and config.plasmaStore and isRole("Dusekkar") then
-			local args = table.pack(...)
-			task.delay(config.plasmaStoreDelay, function()
-				if alive and remote then
-					remote:FireServer(table.unpack(args, 1, args.n))
-				end
-			end)
-			return true
-		end
 	end
 	return false
 end
@@ -16826,7 +16825,16 @@ end
 
 ---Answer for the mouse position requests of the game.
 function Host.dusAim(request)
-	if not Dus.aim or request ~= "GetMousePosition" or not isRole("Dusekkar") then
+	if request ~= "GetMousePosition" or not isRole("Dusekkar") then
+		return nil
+	end
+	-- Hitbox storing: the server samples the aim when the beam is released, so answer late.
+	if config.plasmaStore and Dus.storeBusy ~= true then
+		Dus.storeBusy = true
+		task.wait(config.plasmaStoreDelay)
+		Dus.storeBusy = false
+	end
+	if not Dus.aim then
 		return nil
 	end
 	local camera = workspaceService.CurrentCamera
@@ -16905,12 +16913,11 @@ function Dus.setAim(enabled)
 	end)
 end
 
----Make the beam ignore walls and distance checks.
-function Dus.setWall(enabled)
-	if enabled == Dus.wall then
-		return
+---Hook the beam checks once the modules are reachable.
+function Dus.applyWall()
+	if Dus.hooked or Host.unloaded then
+		return Dus.hooked == true
 	end
-
 	local okUtil, util = pcall(function()
 		return Host.require(replicatedStorage.Modules.Utilities.Util)
 	end)
@@ -16918,26 +16925,47 @@ function Dus.setWall(enabled)
 		return Host.require(replicatedStorage.Assets.Survivors.Dusekkar.Behavior)
 	end)
 	if not (okUtil and okBehavior and type(util) == "table" and type(behavior) == "table") then
+		return false
+	end
+
+	local okRadius, radius = pcall(debug.getupvalue, behavior.Created, 3)
+	Dus.util = util
+	Dus.radiusFunction = okRadius and type(radius) == "function" and radius or nil
+	local hooked = pcall(hookfunction, util.IsOnScreen, newcclosure(function()
+		return true
+	end))
+	if Dus.radiusFunction then
+		pcall(hookfunction, Dus.radiusFunction, newcclosure(function()
+			return true, 0
+		end))
+	end
+	Dus.hooked = hooked
+	return hooked
+end
+
+---Make the beam ignore walls and distance checks.
+function Dus.setWall(enabled)
+	Dus.wall = enabled
+	if not enabled then
+		if Dus.hooked then
+			if Dus.util then
+				pcall(restorefunction, Dus.util.IsOnScreen)
+			end
+			if Dus.radiusFunction then
+				pcall(restorefunction, Dus.radiusFunction)
+			end
+			Dus.hooked = false
+		end
 		return
 	end
 
-	Dus.radiusFunction = Dus.radiusFunction or debug.getupvalue(behavior.Created, 3)
-	if enabled then
-		pcall(hookfunction, util.IsOnScreen, function()
-			return true
-		end)
-		if type(Dus.radiusFunction) == "function" then
-			pcall(hookfunction, Dus.radiusFunction, function()
-				return true, 0
-			end)
+	task.spawn(function()
+		local tries = 0
+		while Dus.wall and alive and not Dus.applyWall() and tries < 30 do
+			tries = tries + 1
+			task.wait(2)
 		end
-	else
-		pcall(restorefunction, util.IsOnScreen)
-		if type(Dus.radiusFunction) == "function" then
-			pcall(restorefunction, Dus.radiusFunction)
-		end
-	end
-	Dus.wall = enabled
+	end)
 end
 
 -- Survivors tab: Chance, Shedletsky and Dusekkar panels, shown by the survivor selector.
@@ -25024,12 +25052,21 @@ task.spawn(function()
 		return
 	end
 	Nova.remote = found
-	local okCallback, current = pcall(function()
-		return typeof(getcallbackvalue) == "function" and getcallbackvalue(found, "OnClientInvoke") or found.OnClientInvoke
-	end)
-	if okCallback then
-		Nova.origInvoke = current
-		found.OnClientInvoke = Nova.invoke
+	local function install()
+		local okCallback, current = pcall(function()
+			return typeof(getcallbackvalue) == "function" and getcallbackvalue(found, "OnClientInvoke") or found.OnClientInvoke
+		end)
+		if okCallback and current ~= Nova.invoke then
+			Nova.origInvoke = current
+			found.OnClientInvoke = Nova.invoke
+		end
+	end
+	install()
+
+	-- The game can replace the handler when a survivor spawns, so keep ours installed.
+	while not Host.unloaded do
+		task.wait(1)
+		pcall(install)
 	end
 end)
 
