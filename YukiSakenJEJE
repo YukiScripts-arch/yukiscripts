@@ -27232,6 +27232,7 @@ local Host = ...
 -- Services.
 local lightingService = game:GetService("Lighting")
 local materialService = game:GetService("MaterialService")
+local terrain = game:GetService("Workspace"):FindFirstChildOfClass("Terrain")
 
 -- Constants.
 local PREFIX = "YukiShader_"
@@ -27244,7 +27245,7 @@ local ATMOSPHERE_KEYS = { "Density", "Offset", "Color", "Decay", "Glare", "Haze"
 local SCALED = { Saturation = true, Contrast = true, Brightness = true, Intensity = true, FarIntensity = true, Haze = true }
 
 -- State.
-local Shaders = { enabled = {}, scale = 1, baseline = nil, propBase = {}, fpsBase = nil, building = false, instances = {}, mode = nil, customTime = 14, targets = {}, atmosphere = nil }
+local Shaders = { enabled = {}, scale = 1, baseline = nil, propBase = {}, wanted = {}, pending = false, destroyed = setmetatable({}, { __mode = "k" }), fpsBase = nil, building = false, instances = {}, mode = nil, customTime = 14, targets = {}, atmosphere = nil }
 
 -- Time of day modes.
 local MODES = {
@@ -27294,6 +27295,8 @@ local PRESETS = {
 		lighting = { EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, ShadowSoftness = 0.15, ExposureCompensation = 0.12 },
 		props = {
 			{ lightingService, "GlobalShadows", true },
+			{ terrain, "WaterReflectance", 1 },
+			{ terrain, "WaterTransparency", 0.8 },
 			{ lightingService, "Technology", Enum.Technology.Future, true },
 			{ materialService, "Use2022Materials", true, true },
 		},
@@ -27321,6 +27324,22 @@ local PRESETS = {
 		props = {
 			{ lightingService, "GlobalShadows", true },
 			{ materialService, "Use2022Materials", true, true },
+		},
+	},
+	{
+		id = "Reflect", text = "Realistic Reflections", side = "right", tip = "Strong sky and material reflections, glossy water.",
+		effects = {
+			{ "BloomEffect", { Intensity = 0.22, Size = 18, Threshold = 1.15 } },
+			{ "Atmosphere", { Density = 0.2, Offset = 0.1, Color = Color3.fromRGB(200, 208, 222), Decay = Color3.fromRGB(125, 132, 148), Glare = 0.6, Haze = 0.4 } },
+			{ "ColorCorrectionEffect", { Contrast = 0.1, Saturation = 0.06 } },
+		},
+		lighting = { EnvironmentSpecularScale = 1, EnvironmentDiffuseScale = 1, ShadowSoftness = 0.2, ExposureCompensation = 0.06 },
+		props = {
+			{ lightingService, "Technology", Enum.Technology.Future, true },
+			{ materialService, "Use2022Materials", true, true },
+			{ terrain, "WaterReflectance", 1 },
+			{ terrain, "WaterTransparency", 0.8 },
+			{ terrain, "WaterWaveSize", 0.25 },
 		},
 	},
 	{
@@ -27461,20 +27480,19 @@ function Shaders.saveBaseline()
 	end
 end
 
----Set a property that may be hidden and remember the original value.
-function Shaders.setProp(instance, key, value, hidden)
-	local id = instance.Name .. "." .. key
-	if Shaders.propBase[id] == nil then
-		local ok, original = pcall(function()
-			if hidden and gethiddenproperty then
-				return (gethiddenproperty(instance, key))
-			end
-			return instance[key]
-		end)
-		if ok then
-			Shaders.propBase[id] = { instance = instance, key = key, value = original, hidden = hidden }
+---Read a property that may be hidden.
+local function readProp(instance, key, hidden)
+	local ok, value = pcall(function()
+		if hidden and gethiddenproperty then
+			return (gethiddenproperty(instance, key))
 		end
-	end
+		return instance[key]
+	end)
+	return ok, value
+end
+
+---Write a property that may be hidden.
+local function writeProp(instance, key, value, hidden)
 	pcall(function()
 		if hidden and sethiddenproperty then
 			sethiddenproperty(instance, key, value)
@@ -27484,17 +27502,35 @@ function Shaders.setProp(instance, key, value, hidden)
 	end)
 end
 
----Restore every property changed through setProp.
-function Shaders.restoreProps()
+---Ask for a property value, it is only written when it differs (technology reloads are costly).
+function Shaders.setProp(instance, key, value, hidden)
+	if not instance then
+		return
+	end
+	local id = tostring(instance) .. "." .. key
+	Shaders.wanted[id] = true
+	local ok, current = readProp(instance, key, hidden)
+	if not ok then
+		return
+	end
+	if Shaders.propBase[id] == nil then
+		Shaders.propBase[id] = { instance = instance, key = key, value = current, hidden = hidden }
+	end
+	if current ~= value then
+		writeProp(instance, key, value, hidden)
+	end
+end
+
+---Restore the properties no shader asks for anymore.
+function Shaders.syncProps(all)
 	for id, saved in pairs(Shaders.propBase) do
-		pcall(function()
-			if saved.hidden and sethiddenproperty then
-				sethiddenproperty(saved.instance, saved.key, saved.value)
-			else
-				saved.instance[saved.key] = saved.value
+		if all or not Shaders.wanted[id] then
+			local ok, current = readProp(saved.instance, saved.key, saved.hidden)
+			if ok and current ~= saved.value then
+				writeProp(saved.instance, saved.key, saved.value, saved.hidden)
 			end
-		end)
-		Shaders.propBase[id] = nil
+			Shaders.propBase[id] = nil
+		end
 	end
 end
 
@@ -27516,6 +27552,7 @@ end
 function Shaders.clear()
 	Shaders.building = true
 	for _, instance in ipairs(Shaders.instances) do
+		Shaders.destroyed[instance] = true
 		pcall(function()
 			instance:Destroy()
 		end)
@@ -27599,7 +27636,7 @@ function Shaders.apply()
 		return
 	end
 	Shaders.clear()
-	Shaders.restoreProps()
+	Shaders.wanted = {}
 	Shaders.targets = {}
 
 	if Shaders.baseline then
@@ -27611,6 +27648,7 @@ function Shaders.apply()
 	end
 
 	if Shaders.count() == 0 then
+		Shaders.syncProps(true)
 		return
 	end
 
@@ -27633,6 +27671,19 @@ function Shaders.apply()
 	end
 
 	Shaders.building = false
+	Shaders.syncProps(false)
+end
+
+---Apply after a short delay so quick changes (slider drags) are merged.
+function Shaders.request()
+	if Shaders.pending then
+		return
+	end
+	Shaders.pending = true
+	task.delay(0.12, function()
+		Shaders.pending = false
+		Shaders.apply()
+	end)
 end
 
 ---Enable or restore the FPS cap.
@@ -27660,7 +27711,7 @@ end
 
 -- Keep shaders alive when the game clears the lighting children.
 table.insert(Host.cleanup, lightingService.ChildRemoved:Connect(function(child)
-	if Shaders.building or Host.unloaded or not child.Name:find(PREFIX, 1, true) then
+	if Shaders.destroyed[child] or Host.unloaded or not child.Name:find(PREFIX, 1, true) then
 		return
 	end
 	if Shaders.rebuildQueued then
@@ -27670,7 +27721,7 @@ table.insert(Host.cleanup, lightingService.ChildRemoved:Connect(function(child)
 	task.delay(0.5, function()
 		Shaders.rebuildQueued = false
 		if Shaders.count() > 0 then
-			Shaders.apply()
+			Shaders.request()
 		end
 	end)
 end))
@@ -27741,7 +27792,7 @@ do
 					Shaders.mode = nil
 				end
 				guard = false
-				Shaders.apply()
+				Shaders.request()
 			end,
 		})
 	end
@@ -27768,7 +27819,7 @@ do
 			Default = false,
 			Callback = function(value)
 				Shaders.enabled[preset.id] = value == true
-				Shaders.apply()
+				Shaders.request()
 			end,
 		})
 	end
@@ -27804,7 +27855,7 @@ do
 		Callback = function(value)
 			Shaders.scale = value
 			if Shaders.count() > 0 then
-				Shaders.apply()
+				Shaders.request()
 			end
 		end,
 	})
