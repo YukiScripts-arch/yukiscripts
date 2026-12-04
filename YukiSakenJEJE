@@ -27231,6 +27231,7 @@ local Host = ...
 
 -- Services.
 local lightingService = game:GetService("Lighting")
+local materialService = game:GetService("MaterialService")
 
 -- Constants.
 local PREFIX = "YukiShader_"
@@ -27243,7 +27244,7 @@ local ATMOSPHERE_KEYS = { "Density", "Offset", "Color", "Decay", "Glare", "Haze"
 local SCALED = { Saturation = true, Contrast = true, Brightness = true, Intensity = true, FarIntensity = true, Haze = true }
 
 -- State.
-local Shaders = { enabled = {}, scale = 1, baseline = nil, building = false, instances = {}, mode = nil, customTime = 14, targets = {}, atmosphere = nil }
+local Shaders = { enabled = {}, scale = 1, baseline = nil, propBase = {}, fpsBase = nil, building = false, instances = {}, mode = nil, customTime = 14, targets = {}, atmosphere = nil }
 
 -- Time of day modes.
 local MODES = {
@@ -27281,6 +27282,63 @@ local MODE_ORDER = { "Day", "Night", "Custom" }
 
 -- Shader presets.
 local PRESETS = {
+	{
+		id = "RTX", text = "RTX Ray Tracing", side = "left", tip = "Ray traced look: sharp shadows, reflections, glow and depth.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.2, Contrast = 0.2, Brightness = 0.01, TintColor = Color3.fromRGB(255, 250, 244) } },
+			{ "BloomEffect", { Intensity = 0.35, Size = 32, Threshold = 1.0 } },
+			{ "SunRaysEffect", { Intensity = 0.1, Spread = 0.8 } },
+			{ "DepthOfFieldEffect", { FarIntensity = 0.1, FocusDistance = 90, InFocusRadius = 70, NearIntensity = 0 } },
+			{ "Atmosphere", { Density = 0.2, Offset = 0.12, Color = Color3.fromRGB(200, 208, 222), Decay = Color3.fromRGB(125, 132, 148), Glare = 0.2, Haze = 0.5 } },
+		},
+		lighting = { EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, ShadowSoftness = 0.15, ExposureCompensation = 0.12 },
+		props = {
+			{ lightingService, "GlobalShadows", true },
+			{ lightingService, "Technology", Enum.Technology.Future, true },
+			{ materialService, "Use2022Materials", true, true },
+		},
+	},
+	{
+		id = "RTXGI", text = "RTX Global Illumination", side = "left", tip = "Fake light bounce: warm sky light and tinted shadows.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.12, Contrast = 0.1 } },
+			{ "BloomEffect", { Intensity = 0.2, Size = 26, Threshold = 1.2 } },
+		},
+		lighting = {
+			Ambient = Color3.fromRGB(110, 105, 100), OutdoorAmbient = Color3.fromRGB(135, 135, 140),
+			ColorShift_Top = Color3.fromRGB(255, 228, 190), ColorShift_Bottom = Color3.fromRGB(120, 140, 170),
+			EnvironmentDiffuseScale = 1,
+		},
+	},
+	{
+		id = "LowBoost", text = "Low Graphics Boost", side = "left", tip = "Makes minimum graphics look better using cheap effects.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.22, Contrast = 0.22, Brightness = 0.02 } },
+			{ "Atmosphere", { Density = 0.25, Offset = 0.1, Color = Color3.fromRGB(195, 203, 215), Decay = Color3.fromRGB(120, 128, 142), Glare = 0, Haze = 0.8 } },
+			{ "SunRaysEffect", { Intensity = 0.08, Spread = 0.7 } },
+		},
+		lighting = { ExposureCompensation = 0.1, ShadowSoftness = 0.3, EnvironmentSpecularScale = 1, EnvironmentDiffuseScale = 1 },
+		props = {
+			{ lightingService, "GlobalShadows", true },
+			{ materialService, "Use2022Materials", true, true },
+		},
+	},
+	{
+		id = "DLSS", text = "DLSS Clarity", side = "right", tip = "Sharper, cleaner image with better local contrast.",
+		effects = {
+			{ "ColorCorrectionEffect", { Contrast = 0.18, Saturation = 0.08 } },
+			{ "BloomEffect", { Intensity = 0.1, Size = 12, Threshold = 1.6 } },
+		},
+		lighting = { ExposureCompensation = 0.05 },
+	},
+	{
+		id = "HDR", text = "HDR Tone Mapping", side = "right", tip = "Deeper blacks and brighter highlights.",
+		effects = {
+			{ "ColorCorrectionEffect", { Contrast = 0.22, Brightness = -0.02, Saturation = 0.1 } },
+			{ "BloomEffect", { Intensity = 0.45, Size = 36, Threshold = 1.1 } },
+		},
+		lighting = { ExposureCompensation = 0.15 },
+	},
 	{
 		id = "Realistic", text = "Realistic", side = "left", tip = "Natural contrast, soft bloom, light haze and depth.",
 		effects = {
@@ -27403,6 +27461,43 @@ function Shaders.saveBaseline()
 	end
 end
 
+---Set a property that may be hidden and remember the original value.
+function Shaders.setProp(instance, key, value, hidden)
+	local id = instance.Name .. "." .. key
+	if Shaders.propBase[id] == nil then
+		local ok, original = pcall(function()
+			if hidden and gethiddenproperty then
+				return (gethiddenproperty(instance, key))
+			end
+			return instance[key]
+		end)
+		if ok then
+			Shaders.propBase[id] = { instance = instance, key = key, value = original, hidden = hidden }
+		end
+	end
+	pcall(function()
+		if hidden and sethiddenproperty then
+			sethiddenproperty(instance, key, value)
+		else
+			instance[key] = value
+		end
+	end)
+end
+
+---Restore every property changed through setProp.
+function Shaders.restoreProps()
+	for id, saved in pairs(Shaders.propBase) do
+		pcall(function()
+			if saved.hidden and sethiddenproperty then
+				sethiddenproperty(saved.instance, saved.key, saved.value)
+			else
+				saved.instance[saved.key] = saved.value
+			end
+		end)
+		Shaders.propBase[id] = nil
+	end
+end
+
 ---Put back the atmosphere the game had before we edited it.
 function Shaders.restoreAtmosphere()
 	local saved = Shaders.atmosphere
@@ -27493,6 +27588,9 @@ function Shaders.applyPreset(owner, preset)
 	for key, value in pairs(preset.lighting or {}) do
 		Shaders.setLighting(key, value)
 	end
+	for _, entry in ipairs(preset.props or {}) do
+		Shaders.setProp(entry[1], entry[2], entry[3], entry[4])
+	end
 end
 
 ---Rebuild every enabled shader from scratch.
@@ -27501,6 +27599,7 @@ function Shaders.apply()
 		return
 	end
 	Shaders.clear()
+	Shaders.restoreProps()
 	Shaders.targets = {}
 
 	if Shaders.baseline then
@@ -27534,6 +27633,29 @@ function Shaders.apply()
 	end
 
 	Shaders.building = false
+end
+
+---Enable or restore the FPS cap.
+function Shaders.setFps(enabled)
+	if not setfpscap then
+		return
+	end
+	if enabled then
+		if not Shaders.fpsBase then
+			local ok, current = pcall(function()
+				return getfpscap and getfpscap() or 60
+			end)
+			Shaders.fpsBase = ok and tonumber(current) or 60
+		end
+		Shaders.fpsOn = true
+		pcall(setfpscap, Shaders.fpsWanted or 240)
+	else
+		Shaders.fpsOn = false
+		if Shaders.fpsBase then
+			pcall(setfpscap, Shaders.fpsBase)
+			Shaders.fpsBase = nil
+		end
+	end
 end
 
 -- Keep shaders alive when the game clears the lighting children.
@@ -27585,6 +27707,7 @@ table.insert(Host.cleanup, function()
 	Shaders.enabled = {}
 	Shaders.mode = nil
 	Shaders.apply()
+	Shaders.setFps(false)
 end)
 
 -- Interface.
@@ -27649,6 +27772,28 @@ do
 			end,
 		})
 	end
+
+	settingsBox:AddToggle("YukiShaderFrameGen", {
+		Text = "DLSS Frame Generation",
+		Tooltip = "Unlocks the FPS cap for smoother motion.",
+		Default = false,
+		Callback = function(value)
+			Shaders.setFps(value)
+		end,
+	})
+	settingsBox:AddSlider("YukiShaderFps", {
+		Text = "FPS Cap",
+		Min = 60,
+		Max = 360,
+		Default = 240,
+		Rounding = 0,
+		Callback = function(value)
+			Shaders.fpsWanted = value
+			if Shaders.fpsOn then
+				Shaders.setFps(true)
+			end
+		end,
+	})
 
 	settingsBox:AddSlider("YukiShaderIntensity", {
 		Text = "Intensity",
