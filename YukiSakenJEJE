@@ -151,6 +151,7 @@ Host.Tabs.Autoblock = Window:AddTab("Autoblock", "shield")
 Host.Tabs.General = Window:AddTab("General", "settings")
 Host.Tabs.Items = Window:AddTab("Items", "package")
 Host.Tabs.Anti = Window:AddTab("Anti", "ban")
+Host.Tabs.Shaders = Window:AddTab("Shaders", "sun")
 Host.Tabs.Extra = Window:AddTab("Extra", "dices")
 Host.Tabs.Credits = Window:AddTab("Credits", "heart")
 local settingsTab = Window:AddTab("UI Settings", "wrench")
@@ -1433,14 +1434,14 @@ task.spawn(function()
         if antiBlindForce then
             pcall(function()
                 for _, e in ipairs(Lighting:GetChildren()) do
-                    if e:IsA("BlurEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("DepthOfFieldEffect") or e:IsA("BloomEffect") then e.Enabled = false end
+                    if not e.Name:find("YukiShader_",1,true) and (e:IsA("BlurEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("DepthOfFieldEffect") or e:IsA("BloomEffect")) then e.Enabled = false end
                 end
             end)
             pcall(function()
                 local c = workspace.CurrentCamera
                 if c then
                     for _, e in ipairs(c:GetChildren()) do
-                        if e:IsA("BlurEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("DepthOfFieldEffect") or e:IsA("BloomEffect") then e.Enabled = false end
+                        if not e.Name:find("YukiShader_",1,true) and (e:IsA("BlurEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("DepthOfFieldEffect") or e:IsA("BloomEffect")) then e.Enabled = false end
                     end
                 end
             end)
@@ -27224,6 +27225,261 @@ end)
 
 end
 
+-- Module: yukiShader.
+local function yukiShaderModule(...)
+local Host = ...
+
+-- Services.
+local lightingService = game:GetService("Lighting")
+
+-- Constants.
+local PREFIX = "YukiShader_"
+local LIGHTING_KEYS = { "Brightness", "ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom" }
+local SCALED = { Saturation = true, Contrast = true, Brightness = true, Intensity = true }
+
+-- State.
+local Shaders = { enabled = {}, scale = 1, baseline = nil, building = false, instances = {} }
+
+-- Shader presets.
+local PRESETS = {
+	{
+		id = "Vibrant", text = "Vibrant", side = "left", tip = "Stronger colors and a soft glow.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.35, Contrast = 0.1 } },
+			{ "BloomEffect", { Intensity = 0.3, Size = 24, Threshold = 1.1 } },
+		},
+	},
+	{
+		id = "Cinematic", text = "Cinematic", side = "left", tip = "Filmic contrast with a warm tint.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = -0.1, Contrast = 0.18, TintColor = Color3.fromRGB(255, 240, 225) } },
+			{ "BloomEffect", { Intensity = 0.4, Size = 28, Threshold = 0.95 } },
+		},
+	},
+	{
+		id = "Sunset", text = "Warm Sunset", side = "left", tip = "Golden light and soft rays.",
+		effects = {
+			{ "ColorCorrectionEffect", { Brightness = 0.02, Saturation = 0.15, TintColor = Color3.fromRGB(255, 205, 160) } },
+			{ "SunRaysEffect", { Intensity = 0.12, Spread = 0.7 } },
+		},
+		lighting = { ColorShift_Top = Color3.fromRGB(255, 170, 100) },
+	},
+	{
+		id = "Night", text = "Cold Night", side = "left", tip = "Blue tint and a darker mood.",
+		effects = {
+			{ "ColorCorrectionEffect", { Brightness = -0.04, Saturation = -0.1, Contrast = 0.08, TintColor = Color3.fromRGB(175, 200, 255) } },
+		},
+		lighting = { ColorShift_Bottom = Color3.fromRGB(60, 80, 140) },
+	},
+	{
+		id = "Mono", text = "Black and White", side = "left", tip = "Grayscale with extra contrast.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = -1, Contrast = 0.12 } },
+		},
+	},
+	{
+		id = "Sepia", text = "Sepia", side = "left", tip = "Old photo look.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = -0.6, Contrast = 0.05, TintColor = Color3.fromRGB(255, 228, 190) } },
+		},
+	},
+	{
+		id = "Neon", text = "Neon Glow", side = "right", tip = "Heavy bloom and punchy colors.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.5, Contrast = 0.2 } },
+			{ "BloomEffect", { Intensity = 1, Size = 40, Threshold = 0.7 } },
+		},
+	},
+	{
+		id = "Rays", text = "Sun Rays", side = "right", tip = "Light shafts from the sun.",
+		effects = {
+			{ "SunRaysEffect", { Intensity = 0.25, Spread = 0.8 } },
+		},
+	},
+	{
+		id = "Sharp", text = "HD Sharp", side = "right", tip = "Crisper image with more contrast.",
+		effects = {
+			{ "ColorCorrectionEffect", { Contrast = 0.25, Saturation = 0.1 } },
+		},
+		lighting = { ExposureCompensation = 0.1 },
+	},
+	{
+		id = "Focus", text = "Soft Focus", side = "right", tip = "Blurs the far distance.",
+		effects = {
+			{ "DepthOfFieldEffect", { FarIntensity = 0.3, FocusDistance = 60, InFocusRadius = 40, NearIntensity = 0 } },
+		},
+	},
+	{
+		id = "Haze", text = "Atmosphere Haze", side = "right", tip = "Light fog that adds depth.",
+		effects = {
+			{ "Atmosphere", { Density = 0.3, Offset = 0.1, Color = Color3.fromRGB(190, 200, 215), Decay = Color3.fromRGB(110, 120, 140), Glare = 0, Haze = 1 } },
+		},
+	},
+	{
+		id = "Bright", text = "Bright Mode", side = "right", tip = "Lifts shadows and exposure.",
+		effects = {
+			{ "ColorCorrectionEffect", { Brightness = 0.04, Contrast = 0.05 } },
+		},
+		lighting = { ExposureCompensation = 0.35 },
+	},
+}
+
+---Remember the lighting values before any shader touches them.
+function Shaders.saveBaseline()
+	if Shaders.baseline then
+		return
+	end
+	Shaders.baseline = {}
+	for _, key in ipairs(LIGHTING_KEYS) do
+		Shaders.baseline[key] = lightingService[key]
+	end
+end
+
+---Destroy every instance created by the shaders.
+function Shaders.clear()
+	Shaders.building = true
+	for _, instance in ipairs(Shaders.instances) do
+		pcall(function()
+			instance:Destroy()
+		end)
+	end
+	Shaders.instances = {}
+	Shaders.building = false
+end
+
+---Number of enabled shaders.
+function Shaders.count()
+	local total = 0
+	for _, active in pairs(Shaders.enabled) do
+		if active then
+			total = total + 1
+		end
+	end
+	return total
+end
+
+---Rebuild every enabled shader from scratch.
+function Shaders.apply()
+	if Host.unloaded then
+		return
+	end
+	Shaders.clear()
+
+	if Shaders.count() == 0 then
+		if Shaders.baseline then
+			for key, value in pairs(Shaders.baseline) do
+				pcall(function()
+					lightingService[key] = value
+				end)
+			end
+		end
+		return
+	end
+
+	Shaders.saveBaseline()
+	for key, value in pairs(Shaders.baseline) do
+		pcall(function()
+			lightingService[key] = value
+		end)
+	end
+
+	Shaders.building = true
+	for _, preset in ipairs(PRESETS) do
+		if Shaders.enabled[preset.id] then
+			for index, spec in ipairs(preset.effects) do
+				pcall(function()
+					local instance = Instance.new(spec[1])
+					instance.Name = PREFIX .. preset.id .. "_" .. index
+					for property, value in pairs(spec[2]) do
+						if SCALED[property] and type(value) == "number" then
+							value = value * Shaders.scale
+						end
+						instance[property] = value
+					end
+					instance.Parent = lightingService
+					table.insert(Shaders.instances, instance)
+				end)
+			end
+			for key, value in pairs(preset.lighting or {}) do
+				pcall(function()
+					lightingService[key] = value
+				end)
+			end
+		end
+	end
+	Shaders.building = false
+end
+
+-- Keep shaders alive when the game clears the lighting children.
+table.insert(Host.cleanup, lightingService.ChildRemoved:Connect(function(child)
+	if Shaders.building or Host.unloaded or not child.Name:find(PREFIX, 1, true) then
+		return
+	end
+	if Shaders.rebuildQueued then
+		return
+	end
+	Shaders.rebuildQueued = true
+	task.delay(0.5, function()
+		Shaders.rebuildQueued = false
+		if Shaders.count() > 0 then
+			Shaders.apply()
+		end
+	end)
+end))
+
+table.insert(Host.cleanup, function()
+	Shaders.enabled = {}
+	Shaders.apply()
+end)
+
+-- Interface.
+do
+	local colorBox = Host.Tabs.Shaders:AddLeftGroupbox("Color Grading", "palette")
+	local effectBox = Host.Tabs.Shaders:AddRightGroupbox("Effects", "sparkles")
+	local settingsBox = Host.Tabs.Shaders:AddRightGroupbox("Settings", "settings")
+
+	for _, preset in ipairs(PRESETS) do
+		local box = preset.side == "left" and colorBox or effectBox
+		box:AddToggle("YukiShader" .. preset.id, {
+			Text = preset.text,
+			Tooltip = preset.tip,
+			Default = false,
+			Callback = function(value)
+				Shaders.enabled[preset.id] = value == true
+				Shaders.apply()
+			end,
+		})
+	end
+
+	settingsBox:AddSlider("YukiShaderIntensity", {
+		Text = "Intensity",
+		Min = 0.2,
+		Max = 1.5,
+		Default = 1,
+		Rounding = 2,
+		Callback = function(value)
+			Shaders.scale = value
+			if Shaders.count() > 0 then
+				Shaders.apply()
+			end
+		end,
+	})
+
+	settingsBox:AddButton({
+		Text = "Disable All Shaders",
+		Func = function()
+			for _, preset in ipairs(PRESETS) do
+				local toggle = Host.Lib.Toggles["YukiShader" .. preset.id]
+				if toggle then
+					toggle:SetValue(false)
+				end
+			end
+		end,
+	})
+end
+
+end
+
 -- Load the feature modules.
 runModule("VexSaken", vexModule)
 runModule("Core A", coreAModule)
@@ -27242,6 +27498,7 @@ runModule("Yuki Backpack and Riddles", yukiBpModule)
 runModule("Yuki Anti Block", yukiAbModule)
 runModule("Yuki Ghosts and Phase", yukiGvModule)
 runModule("Yuki Spectator and Sprint", yukiSrcModule)
+runModule("Yuki Shaders", yukiShaderModule)
 
 -- Menu keybind, themes and configs.
 do
