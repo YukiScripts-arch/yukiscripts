@@ -27234,54 +27234,119 @@ local lightingService = game:GetService("Lighting")
 
 -- Constants.
 local PREFIX = "YukiShader_"
-local LIGHTING_KEYS = { "Brightness", "ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom" }
-local SCALED = { Saturation = true, Contrast = true, Brightness = true, Intensity = true }
+local LIGHTING_KEYS = {
+	"Brightness", "ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom", "ClockTime",
+	"Ambient", "OutdoorAmbient", "EnvironmentDiffuseScale", "EnvironmentSpecularScale",
+	"ShadowSoftness", "GeographicLatitude",
+}
+local ATMOSPHERE_KEYS = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" }
+local SCALED = { Saturation = true, Contrast = true, Brightness = true, Intensity = true, FarIntensity = true, Haze = true }
 
 -- State.
-local Shaders = { enabled = {}, scale = 1, baseline = nil, building = false, instances = {} }
+local Shaders = { enabled = {}, scale = 1, baseline = nil, building = false, instances = {}, mode = nil, customTime = 14, targets = {}, atmosphere = nil }
+
+-- Time of day modes.
+local MODES = {
+	Day = {
+		text = "Day Mode", tip = "Clear bright daylight.",
+		lighting = {
+			ClockTime = 14, Brightness = 2.6, Ambient = Color3.fromRGB(125, 128, 135),
+			OutdoorAmbient = Color3.fromRGB(150, 155, 165), ColorShift_Top = Color3.fromRGB(255, 244, 228),
+			ExposureCompensation = 0.1, GeographicLatitude = 25,
+		},
+		effects = {
+			{ "SunRaysEffect", { Intensity = 0.08, Spread = 0.6 } },
+			{ "ColorCorrectionEffect", { Saturation = 0.08, Contrast = 0.06, TintColor = Color3.fromRGB(255, 250, 242) } },
+		},
+	},
+	Night = {
+		text = "Night Mode", tip = "Moonlit night with cool shadows.",
+		lighting = {
+			ClockTime = 0, Brightness = 0.7, Ambient = Color3.fromRGB(32, 38, 62),
+			OutdoorAmbient = Color3.fromRGB(42, 52, 88), ColorShift_Top = Color3.fromRGB(140, 165, 230),
+			ExposureCompensation = -0.1, GeographicLatitude = 25,
+		},
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = -0.05, Contrast = 0.1, TintColor = Color3.fromRGB(190, 210, 255) } },
+			{ "BloomEffect", { Intensity = 0.35, Size = 30, Threshold = 0.9 } },
+		},
+	},
+	Custom = {
+		text = "Custom Time", tip = "Uses the Time of Day slider.",
+		lighting = {},
+		effects = {},
+	},
+}
+local MODE_ORDER = { "Day", "Night", "Custom" }
 
 -- Shader presets.
 local PRESETS = {
 	{
-		id = "Vibrant", text = "Vibrant", side = "left", tip = "Stronger colors and a soft glow.",
+		id = "Realistic", text = "Realistic", side = "left", tip = "Natural contrast, soft bloom, light haze and depth.",
 		effects = {
-			{ "ColorCorrectionEffect", { Saturation = 0.35, Contrast = 0.1 } },
-			{ "BloomEffect", { Intensity = 0.3, Size = 24, Threshold = 1.1 } },
+			{ "ColorCorrectionEffect", { Saturation = 0.12, Contrast = 0.12, Brightness = 0.01, TintColor = Color3.fromRGB(255, 249, 241) } },
+			{ "BloomEffect", { Intensity = 0.18, Size = 20, Threshold = 1.4 } },
+			{ "SunRaysEffect", { Intensity = 0.06, Spread = 0.7 } },
+			{ "DepthOfFieldEffect", { FarIntensity = 0.12, FocusDistance = 80, InFocusRadius = 60, NearIntensity = 0 } },
+			{ "Atmosphere", { Density = 0.22, Offset = 0.15, Color = Color3.fromRGB(198, 206, 218), Decay = Color3.fromRGB(120, 128, 142), Glare = 0.1, Haze = 0.6 } },
 		},
+		lighting = { EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, ShadowSoftness = 0.35, ExposureCompensation = 0.08 },
 	},
 	{
 		id = "Cinematic", text = "Cinematic", side = "left", tip = "Filmic contrast with a warm tint.",
 		effects = {
-			{ "ColorCorrectionEffect", { Saturation = -0.1, Contrast = 0.18, TintColor = Color3.fromRGB(255, 240, 225) } },
-			{ "BloomEffect", { Intensity = 0.4, Size = 28, Threshold = 0.95 } },
+			{ "ColorCorrectionEffect", { Saturation = -0.08, Contrast = 0.2, TintColor = Color3.fromRGB(255, 238, 220) } },
+			{ "BloomEffect", { Intensity = 0.3, Size = 28, Threshold = 1.0 } },
 		},
 	},
 	{
-		id = "Sunset", text = "Warm Sunset", side = "left", tip = "Golden light and soft rays.",
+		id = "Vibrant", text = "Vibrant", side = "left", tip = "Rich colors with a soft glow.",
 		effects = {
-			{ "ColorCorrectionEffect", { Brightness = 0.02, Saturation = 0.15, TintColor = Color3.fromRGB(255, 205, 160) } },
-			{ "SunRaysEffect", { Intensity = 0.12, Spread = 0.7 } },
+			{ "ColorCorrectionEffect", { Saturation = 0.32, Contrast = 0.1 } },
+			{ "BloomEffect", { Intensity = 0.25, Size = 24, Threshold = 1.2 } },
+		},
+	},
+	{
+		id = "TealOrange", text = "Teal and Orange", side = "left", tip = "Blockbuster color split.",
+		effects = {
+			{ "ColorCorrectionEffect", { Saturation = 0.15, Contrast = 0.15, TintColor = Color3.fromRGB(255, 226, 205) } },
+		},
+		lighting = { ColorShift_Top = Color3.fromRGB(255, 190, 130), ColorShift_Bottom = Color3.fromRGB(70, 130, 150) },
+	},
+	{
+		id = "Golden", text = "Golden Hour", side = "left", tip = "Warm low sun with soft rays.",
+		effects = {
+			{ "ColorCorrectionEffect", { Brightness = 0.02, Saturation = 0.15, TintColor = Color3.fromRGB(255, 205, 158) } },
+			{ "SunRaysEffect", { Intensity = 0.14, Spread = 0.75 } },
+			{ "BloomEffect", { Intensity = 0.2, Size = 22, Threshold = 1.3 } },
 		},
 		lighting = { ColorShift_Top = Color3.fromRGB(255, 170, 100) },
 	},
 	{
-		id = "Night", text = "Cold Night", side = "left", tip = "Blue tint and a darker mood.",
+		id = "Horror", text = "Horror", side = "left", tip = "Dark, desaturated and tense.",
 		effects = {
-			{ "ColorCorrectionEffect", { Brightness = -0.04, Saturation = -0.1, Contrast = 0.08, TintColor = Color3.fromRGB(175, 200, 255) } },
+			{ "ColorCorrectionEffect", { Brightness = -0.05, Saturation = -0.35, Contrast = 0.2, TintColor = Color3.fromRGB(215, 235, 215) } },
+			{ "Atmosphere", { Density = 0.35, Offset = 0, Color = Color3.fromRGB(70, 80, 75), Decay = Color3.fromRGB(35, 40, 38), Glare = 0, Haze = 1.5 } },
+		},
+	},
+	{
+		id = "Night", text = "Cold Tone", side = "left", tip = "Blue tint and a cooler mood.",
+		effects = {
+			{ "ColorCorrectionEffect", { Brightness = -0.03, Saturation = -0.08, Contrast = 0.08, TintColor = Color3.fromRGB(175, 200, 255) } },
 		},
 		lighting = { ColorShift_Bottom = Color3.fromRGB(60, 80, 140) },
 	},
 	{
 		id = "Mono", text = "Black and White", side = "left", tip = "Grayscale with extra contrast.",
-		effects = {
-			{ "ColorCorrectionEffect", { Saturation = -1, Contrast = 0.12 } },
-		},
+		effects = { { "ColorCorrectionEffect", { Saturation = -1, Contrast = 0.12 } } },
 	},
 	{
 		id = "Sepia", text = "Sepia", side = "left", tip = "Old photo look.",
-		effects = {
-			{ "ColorCorrectionEffect", { Saturation = -0.6, Contrast = 0.05, TintColor = Color3.fromRGB(255, 228, 190) } },
-		},
+		effects = { { "ColorCorrectionEffect", { Saturation = -0.6, Contrast = 0.05, TintColor = Color3.fromRGB(255, 228, 190) } } },
+	},
+	{
+		id = "Bloom", text = "Soft Bloom", side = "right", tip = "Subtle glow on bright areas.",
+		effects = { { "BloomEffect", { Intensity = 0.3, Size = 24, Threshold = 1.2 } } },
 	},
 	{
 		id = "Neon", text = "Neon Glow", side = "right", tip = "Heavy bloom and punchy colors.",
@@ -27292,22 +27357,16 @@ local PRESETS = {
 	},
 	{
 		id = "Rays", text = "Sun Rays", side = "right", tip = "Light shafts from the sun.",
-		effects = {
-			{ "SunRaysEffect", { Intensity = 0.25, Spread = 0.8 } },
-		},
+		effects = { { "SunRaysEffect", { Intensity = 0.25, Spread = 0.8 } } },
 	},
 	{
 		id = "Sharp", text = "HD Sharp", side = "right", tip = "Crisper image with more contrast.",
-		effects = {
-			{ "ColorCorrectionEffect", { Contrast = 0.25, Saturation = 0.1 } },
-		},
+		effects = { { "ColorCorrectionEffect", { Contrast = 0.25, Saturation = 0.1 } } },
 		lighting = { ExposureCompensation = 0.1 },
 	},
 	{
-		id = "Focus", text = "Soft Focus", side = "right", tip = "Blurs the far distance.",
-		effects = {
-			{ "DepthOfFieldEffect", { FarIntensity = 0.3, FocusDistance = 60, InFocusRadius = 40, NearIntensity = 0 } },
-		},
+		id = "Focus", text = "Depth of Field", side = "right", tip = "Blurs the far distance.",
+		effects = { { "DepthOfFieldEffect", { FarIntensity = 0.3, FocusDistance = 60, InFocusRadius = 40, NearIntensity = 0 } } },
 	},
 	{
 		id = "Haze", text = "Atmosphere Haze", side = "right", tip = "Light fog that adds depth.",
@@ -27316,10 +27375,19 @@ local PRESETS = {
 		},
 	},
 	{
-		id = "Bright", text = "Bright Mode", side = "right", tip = "Lifts shadows and exposure.",
+		id = "Fog", text = "Heavy Fog", side = "right", tip = "Thick fog for a moody look.",
 		effects = {
-			{ "ColorCorrectionEffect", { Brightness = 0.04, Contrast = 0.05 } },
+			{ "Atmosphere", { Density = 0.5, Offset = 0, Color = Color3.fromRGB(175, 180, 188), Decay = Color3.fromRGB(120, 125, 132), Glare = 0, Haze = 2 } },
 		},
+	},
+	{
+		id = "Shadows", text = "Realistic Shadows", side = "right", tip = "Softer shadows and richer reflections.",
+		effects = {},
+		lighting = { ShadowSoftness = 0.45, EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1 },
+	},
+	{
+		id = "Bright", text = "Bright Mode", side = "right", tip = "Lifts shadows and exposure.",
+		effects = { { "ColorCorrectionEffect", { Brightness = 0.04, Contrast = 0.05 } } },
 		lighting = { ExposureCompensation = 0.35 },
 	},
 }
@@ -27335,6 +27403,20 @@ function Shaders.saveBaseline()
 	end
 end
 
+---Put back the atmosphere the game had before we edited it.
+function Shaders.restoreAtmosphere()
+	local saved = Shaders.atmosphere
+	Shaders.atmosphere = nil
+	if not saved then
+		return
+	end
+	for key, value in pairs(saved.values) do
+		pcall(function()
+			saved.instance[key] = value
+		end)
+	end
+end
+
 ---Destroy every instance created by the shaders.
 function Shaders.clear()
 	Shaders.building = true
@@ -27344,12 +27426,13 @@ function Shaders.clear()
 		end)
 	end
 	Shaders.instances = {}
+	Shaders.restoreAtmosphere()
 	Shaders.building = false
 end
 
----Number of enabled shaders.
+---Number of active shaders and modes.
 function Shaders.count()
-	local total = 0
+	local total = Shaders.mode and 1 or 0
 	for _, active in pairs(Shaders.enabled) do
 		if active then
 			total = total + 1
@@ -27358,55 +27441,98 @@ function Shaders.count()
 	return total
 end
 
+---Set a lighting property and remember it so it can be kept in place.
+function Shaders.setLighting(key, value)
+	Shaders.targets[key] = value
+	pcall(function()
+		lightingService[key] = value
+	end)
+end
+
+---Create one effect, or edit the game's own atmosphere instead of stacking another one.
+function Shaders.addEffect(owner, index, class, properties)
+	if class == "Atmosphere" then
+		local existing = lightingService:FindFirstChildOfClass("Atmosphere")
+		if existing and not existing.Name:find(PREFIX, 1, true) then
+			if not Shaders.atmosphere then
+				local values = {}
+				for _, key in ipairs(ATMOSPHERE_KEYS) do
+					values[key] = existing[key]
+				end
+				Shaders.atmosphere = { instance = existing, values = values }
+			end
+			for property, value in pairs(properties) do
+				if SCALED[property] and type(value) == "number" then
+					value = value * Shaders.scale
+				end
+				pcall(function()
+					existing[property] = value
+				end)
+			end
+			return
+		end
+	end
+
+	local instance = Instance.new(class)
+	instance.Name = PREFIX .. owner .. "_" .. index
+	for property, value in pairs(properties) do
+		if SCALED[property] and type(value) == "number" then
+			value = value * Shaders.scale
+		end
+		instance[property] = value
+	end
+	instance.Parent = lightingService
+	table.insert(Shaders.instances, instance)
+end
+
+---Apply the effects and lighting of one preset.
+function Shaders.applyPreset(owner, preset)
+	for index, spec in ipairs(preset.effects) do
+		pcall(Shaders.addEffect, owner, index, spec[1], spec[2])
+	end
+	for key, value in pairs(preset.lighting or {}) do
+		Shaders.setLighting(key, value)
+	end
+end
+
 ---Rebuild every enabled shader from scratch.
 function Shaders.apply()
 	if Host.unloaded then
 		return
 	end
 	Shaders.clear()
+	Shaders.targets = {}
+
+	if Shaders.baseline then
+		for key, value in pairs(Shaders.baseline) do
+			pcall(function()
+				lightingService[key] = value
+			end)
+		end
+	end
 
 	if Shaders.count() == 0 then
-		if Shaders.baseline then
-			for key, value in pairs(Shaders.baseline) do
-				pcall(function()
-					lightingService[key] = value
-				end)
-			end
-		end
 		return
 	end
 
 	Shaders.saveBaseline()
-	for key, value in pairs(Shaders.baseline) do
-		pcall(function()
-			lightingService[key] = value
-		end)
-	end
-
 	Shaders.building = true
-	for _, preset in ipairs(PRESETS) do
-		if Shaders.enabled[preset.id] then
-			for index, spec in ipairs(preset.effects) do
-				pcall(function()
-					local instance = Instance.new(spec[1])
-					instance.Name = PREFIX .. preset.id .. "_" .. index
-					for property, value in pairs(spec[2]) do
-						if SCALED[property] and type(value) == "number" then
-							value = value * Shaders.scale
-						end
-						instance[property] = value
-					end
-					instance.Parent = lightingService
-					table.insert(Shaders.instances, instance)
-				end)
-			end
-			for key, value in pairs(preset.lighting or {}) do
-				pcall(function()
-					lightingService[key] = value
-				end)
-			end
+
+	if Shaders.mode then
+		local mode = MODES[Shaders.mode]
+		local preset = { effects = mode.effects, lighting = mode.lighting }
+		Shaders.applyPreset("Mode" .. Shaders.mode, preset)
+		if Shaders.mode == "Custom" then
+			Shaders.setLighting("ClockTime", Shaders.customTime)
 		end
 	end
+
+	for _, preset in ipairs(PRESETS) do
+		if Shaders.enabled[preset.id] then
+			Shaders.applyPreset(preset.id, preset)
+		end
+	end
+
 	Shaders.building = false
 end
 
@@ -27427,16 +27553,89 @@ table.insert(Host.cleanup, lightingService.ChildRemoved:Connect(function(child)
 	end)
 end))
 
+-- Event driven guard: the game changing the lit values is corrected at most 4 times per second.
+local GUARDED = { "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "ExposureCompensation" }
+for _, key in ipairs(GUARDED) do
+	table.insert(Host.cleanup, lightingService:GetPropertyChangedSignal(key):Connect(function()
+		if Shaders.building or Host.unloaded or Shaders.guardQueued then
+			return
+		end
+		local wanted = Shaders.targets[key]
+		if wanted == nil or lightingService[key] == wanted then
+			return
+		end
+		Shaders.guardQueued = true
+		task.delay(0.25, function()
+			Shaders.guardQueued = false
+			if Host.unloaded then
+				return
+			end
+			for name, value in pairs(Shaders.targets) do
+				pcall(function()
+					if lightingService[name] ~= value then
+						lightingService[name] = value
+					end
+				end)
+			end
+		end)
+	end))
+end
+
 table.insert(Host.cleanup, function()
 	Shaders.enabled = {}
+	Shaders.mode = nil
 	Shaders.apply()
 end)
 
 -- Interface.
 do
+	local modeBox = Host.Tabs.Shaders:AddLeftGroupbox("Time of Day", "sun")
 	local colorBox = Host.Tabs.Shaders:AddLeftGroupbox("Color Grading", "palette")
 	local effectBox = Host.Tabs.Shaders:AddRightGroupbox("Effects", "sparkles")
 	local settingsBox = Host.Tabs.Shaders:AddRightGroupbox("Settings", "settings")
+
+	local guard = false
+	for _, modeId in ipairs(MODE_ORDER) do
+		local mode = MODES[modeId]
+		modeBox:AddToggle("YukiShaderMode" .. modeId, {
+			Text = mode.text,
+			Tooltip = mode.tip,
+			Default = false,
+			Callback = function(value)
+				if guard then
+					return
+				end
+				guard = true
+				if value then
+					for _, other in ipairs(MODE_ORDER) do
+						local toggle = other ~= modeId and Host.Lib.Toggles["YukiShaderMode" .. other]
+						if toggle and toggle.Value then
+							toggle:SetValue(false)
+						end
+					end
+					Shaders.mode = modeId
+				elseif Shaders.mode == modeId then
+					Shaders.mode = nil
+				end
+				guard = false
+				Shaders.apply()
+			end,
+		})
+	end
+
+	modeBox:AddSlider("YukiShaderTime", {
+		Text = "Time of Day",
+		Min = 0,
+		Max = 24,
+		Default = 14,
+		Rounding = 1,
+		Callback = function(value)
+			Shaders.customTime = value
+			if Shaders.mode == "Custom" then
+				Shaders.setLighting("ClockTime", value)
+			end
+		end,
+	})
 
 	for _, preset in ipairs(PRESETS) do
 		local box = preset.side == "left" and colorBox or effectBox
@@ -27470,7 +27669,13 @@ do
 		Func = function()
 			for _, preset in ipairs(PRESETS) do
 				local toggle = Host.Lib.Toggles["YukiShader" .. preset.id]
-				if toggle then
+				if toggle and toggle.Value then
+					toggle:SetValue(false)
+				end
+			end
+			for _, modeId in ipairs(MODE_ORDER) do
+				local toggle = Host.Lib.Toggles["YukiShaderMode" .. modeId]
+				if toggle and toggle.Value then
 					toggle:SetValue(false)
 				end
 			end
