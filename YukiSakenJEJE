@@ -4154,7 +4154,7 @@ do
     local dy = math.abs(myPos.Y - kpos.Y)
 
     local pingBonus = abPing.reachBonus(kHrp)
-    local coneRadius = math.clamp(tonumber(visionRange) or 13.5, 2.0, 25.0) + pingBonus
+    local coneRadius = math.clamp(tonumber(visionRange) or 13.5, 2.0, 80.0) + pingBonus
     local circleRadius = math.max(tonumber(circleRange) or 18.0, coneRadius + 1.0) + pingBonus
     local inCircle = (flatDist <= circleRadius) and (dy <= 15.0)
 
@@ -5184,6 +5184,13 @@ local HB_NEON_CYAN = Color3.fromRGB(0, 210, 255)
 a742pLenScale = v2.get("a742pLenScale", 1)
 a742pWidScale = v2.get("a742pWidScale", 1)
 a742pZExpOn = v2.get("a742pZExpOn", false)
+a742pLenExtra = v2.get("a742pLenExtra", 0)
+a742pLineMode = v2.get("a742pLineMode", false)
+a742pLineW = v2.get("a742pLineW", 3)
+a742pLineH = v2.get("a742pLineH", 3)
+a742pLineLen = v2.get("a742pLineLen", 14)
+a742pLineOffset = v2.get("a742pLineOffset", 0)
+a742pLineY = v2.get("a742pLineY", 0)
 a742pZExpSens = v2.get("a742pZExpSens", 1)
 a742pAntiSpinOn = v2.get("a742pAntiSpinOn", false)
 a742pAntiSpinSens = v2.get("a742pAntiSpinSens", 1)
@@ -5296,20 +5303,38 @@ do
     placeHbWireEdge(c4, c8, color, trans, th)
   end
 
-  local function evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp)
+  ---Where our character will be by the time the block reaches the server.
+  local function boxLead(myHrp)
+    if not myHrp then return Vector3.zero end
+    local ok, extra = pcall(abPing.extra)
+    if not (ok and type(extra) == "number") or extra <= 0 then return Vector3.zero end
+    local velocity = myHrp.AssemblyLinearVelocity
+    local lead = Vector3.new(velocity.X, 0, velocity.Z) * math.min(extra, 0.25)
+    if lead.Magnitude > 5 then lead = lead.Unit * 5 end
+    return lead
+  end
+
+  local function evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp, tight)
     if not (myHrp and myChar) then return false end
     local halfX, halfY, halfZ = boxSize.X * 0.5, boxSize.Y * 0.5, boxSize.Z * 0.5
-    local rel0 = boxCF:PointToObjectSpace(myHrp.Position)
-    if math.abs(rel0.X) <= (halfX + 1.0) and math.abs(rel0.Y) <= (halfY + 1.5) and math.abs(rel0.Z) <= (halfZ + 0.65) then
+    local marginX, marginY, marginZ = 1.0, 1.5, 0.65
+    local partCap = 1.25
+    if tight then
+      marginX, marginY, marginZ = 0.5, 0.6, 0.3
+      partCap = 0.5
+    end
+    local lead = boxLead(myHrp)
+    local rel0 = boxCF:PointToObjectSpace(myHrp.Position + lead)
+    if math.abs(rel0.X) <= (halfX + marginX) and math.abs(rel0.Y) <= (halfY + marginY) and math.abs(rel0.Z) <= (halfZ + marginZ) then
       return true
     end
     for _, pp in ipairs(myChar:GetChildren()) do
       if pp:IsA("BasePart") and pp ~= myHrp then
-        local rel = boxCF:PointToObjectSpace(pp.Position)
+        local rel = boxCF:PointToObjectSpace(pp.Position + lead)
         local sz = pp.Size
-        local mX = math.min(sz.X * 0.5, 0.85)
-        local mY = math.min(sz.Y * 0.5, 1.25)
-        local mZ = math.min(sz.Z * 0.5, 0.85)
+        local mX = math.min(sz.X * 0.5, tight and 0.5 or 0.85)
+        local mY = math.min(sz.Y * 0.5, partCap)
+        local mZ = math.min(sz.Z * 0.5, tight and 0.5 or 0.85)
         if math.abs(rel.X) <= (halfX + mX) and math.abs(rel.Y) <= (halfY + mY) and math.abs(rel.Z) <= (halfZ + mZ) then
           return true
         end
@@ -5323,7 +5348,7 @@ do
     local flat = Vector3.new(look.X, 0, look.Z)
     flat = (flat.Magnitude > 0.01 and flat.Unit) or Vector3.new(0, 0, -1)
     local baseW = (baseX or 5) * (a742pWidScale or 1)
-    local baseL = (baseZ or 8) * (a742pLenScale or 1) + abPing.reachBonus(h9)
+    local baseL = (baseZ or 8) * (a742pLenScale or 1) + (a742pLenExtra or 0) + abPing.reachBonus(h9)
 
     local kPos = h9.Position
     local dx, dz, dist, toSurvX, toSurvZ = 0, 0, 0, flat.X, flat.Z
@@ -5416,12 +5441,12 @@ do
       local fwdSpd = kvx * flat.X + kvz * flat.Z
       local toSurvSpd = kvx * toSurvX + kvz * toSurvZ
       if fwdSpd < -1.5 or toSurvSpd < -1.5 then
-        extraZ = math.clamp(math.min(fwdSpd, toSurvSpd) * 0.12 * (a742pZExpSens or 1), -2.2, 0)
+        extraZ = math.clamp(math.min(fwdSpd, toSurvSpd) * 0.2 * (a742pZExpSens or 1), -4, 0)
       else
         local effSpd = math.min(fwdSpd, toSurvSpd)
         if effSpd > 1.5 then
-          local sensZ = math.clamp(a742pZExpSens or 1, 0.2, 2.5)
-          extraZ = math.clamp(effSpd * 0.14 * sensZ, 0, 4.2 * math.clamp(sensZ, 0.5, 2.0))
+          local sensZ = math.clamp(a742pZExpSens or 1, 0.2, 5)
+          extraZ = math.clamp(effSpd * 0.26 * sensZ, 0, 9 * math.clamp(sensZ, 0.5, 4))
         end
       end
     end
@@ -5432,6 +5457,11 @@ do
     local newZ = math.max(2.5, baseL + extraZ)
     local boxSize = Vector3.new(newX, baseY or 7, newZ)
     local pos = kPos + flat * ((zoff or -1.2) + 2 + (newZ - (baseZ or 8)) * 0.5)
+    if a742pLineMode then
+      local lineLen = math.max(1, (a742pLineLen or 14) + extraZ + abPing.reachBonus(h9))
+      boxSize = Vector3.new(a742pLineW or 3, a742pLineH or 3, lineLen)
+      pos = kPos + flat * ((a742pLineOffset or 0) + lineLen * 0.5) + Vector3.new(0, a742pLineY or 0, 0)
+    end
     local boxCF = CFrame.lookAt(pos, pos + flat)
     local curDotNow = myHrp and (flat.X * toSurvX + flat.Z * toSurvZ) or nil
     local flatSpdNow = math.sqrt(velAX * velAX + velAZ * velAZ)
@@ -5469,7 +5499,7 @@ do
       return
     end
 
-    local touches = evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp)
+    local touches = evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp, a742pLineMode)
     if touches and not bb.fired then
       bb.fired = true
       bb.firedAt = nowT
@@ -5521,7 +5551,7 @@ do
               local specSz, specZoff = resolveKillerBoxSpec(k)
               local boxCF, boxSize = stepKillerBoxGeometry(k, h9, specSz.X, specSz.Y, specSz.Z, specZoff, now2, myHrp)
               if a742pShowWire then
-                local touchesIdle = evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp)
+                local touchesIdle = evalBoxTouchOBB(boxCF, boxSize, myChar, myHrp, a742pLineMode)
                 drawNeonWireBox(boxCF, boxSize, touchesIdle and VIS_GREEN or Color3.fromRGB(0, 195, 255), touchesIdle and 0.04 or 0.18, 0.11)
               end
             end
@@ -5583,7 +5613,7 @@ do
       baseY = a742pB.Y,
       baseZ = a742pB.Z,
       curX = a742pB.X * (a742pWidScale or 1),
-      curZ = a742pB.Z * (a742pLenScale or 1),
+      curZ = a742pB.Z * (a742pLenScale or 1) + (a742pLenExtra or 0),
       fired = nil,
       firedAt = nil,
     }
@@ -5623,12 +5653,16 @@ do
   local function stepAbPreviewVisual(refs, t, doTxt)
     if not refs then return end
     local baseW = 5 * (a742pWidScale or 1)
-    local baseL = 8 * (a742pLenScale or 1)
+    local baseL = 8 * (a742pLenScale or 1) + (a742pLenExtra or 0)
+    if a742pLineMode then
+      baseW = a742pLineW or 3
+      baseL = a742pLineLen or 14
+    end
     local extraZ, zShift = 0, 0
     if a742pZExpOn and t > 0 then
       local simSpd = 26 * (0.55 + 0.45 * math.sin(t * 2.6))
-      local sensZ = math.clamp(a742pZExpSens or 1, 0.2, 2.5)
-      extraZ = math.clamp(simSpd * 0.14 * sensZ, 0, 4.2 * math.clamp(sensZ, 0.5, 2.0))
+      local sensZ = math.clamp(a742pZExpSens or 1, 0.2, 5)
+      extraZ = math.clamp(simSpd * 0.26 * sensZ, 0, 9 * math.clamp(sensZ, 0.5, 4))
       zShift = -math.sin(t * 2.6) * 0.65
     end
     local extraX, yawFlick = 0, 0
@@ -5666,13 +5700,16 @@ do
       for i = 1, #refs.coneArcs do refs.coneArcs[i].Transparency = 1 end
       local zoff = -2.0
       local basePos = rigRootPos + lookFlat * (zoff + 2 + (baseL - 8) / 2)
+      if a742pLineMode then
+        basePos = rigRootPos + lookFlat * ((a742pLineOffset or 0) + baseL / 2) + Vector3.new(0, a742pLineY or 0, 0)
+      end
       local baseCF = CFrame.lookAt(basePos, basePos + lookFlat)
-      local baseSz = Vector3.new(baseW, 7, baseL)
+      local baseSz = Vector3.new(baseW, a742pLineMode and (a742pLineH or 3) or 7, baseL)
       refs.baseBox.Size = baseSz
       refs.baseBox.CFrame = baseCF
       refs.baseBox.Transparency = 0.88
       local wireCF, wireSz, wireCol = baseCF, baseSz, HB_NEON_CYAN
-      if extraZ > 0.02 or extraX > 0.02 then
+      if not a742pLineMode and (extraZ > 0.02 or extraX > 0.02) then
         local dynPos = rigRootPos + lookFlat * (zoff + 2 + (newZ - 8) / 2)
         local dynCF = CFrame.lookAt(dynPos, dynPos + lookFlat)
         local dynSz = Vector3.new(newX, 6.8, newZ)
@@ -5715,11 +5752,11 @@ do
     else
       refs.baseBox.Transparency = 1
       refs.dynBox.Transparency = 1
-      local coneR = math.clamp(tonumber(visionRange) or 13.5, 2.0, 25.0)
+      local coneR = math.clamp(tonumber(visionRange) or 13.5, 2.0, 80.0)
       local ringR = math.max(tonumber(circleRange) or 18.0, coneR + 1.0)
       local halfAng = math.rad(math.clamp(visionAngle or 85, 15, 200) * 0.5)
       local maxR = v8 and ringR or coneR
-      local camDist = math.clamp(maxR * 1.15 + 4.0, 12.0, 38.0)
+      local camDist = math.clamp(maxR * 1.15 + 4.0, 12.0, 95.0)
       if refs.vpCam then
         refs.vpCam.CFrame = CFrame.lookAt(Vector3.new(camDist * 0.62, camDist * 0.74, -camDist * 0.58), Vector3.new(0, 1.0, -coneR * 0.15))
       end
@@ -14363,15 +14400,17 @@ CFG_UI["ABM1Detect"] = coreBlockSection:AddDropdown("ABM1Detect", {
 
 CFG_UI["ABBlockMode"] = coreBlockSection:AddDropdown("ABBlockMode", {
   Text = "Block Detection",
-  Values = { "Cone", "Hitbox" },
-  Default = a742pHitboxMode and "Hitbox" or "Cone",
+  Values = { "Cone", "Hitbox", "Line" },
+  Default = (a742pHitboxMode and a742pLineMode) and "Line" or (a742pHitboxMode and "Hitbox" or "Cone"),
   Multi = false,
   Callback = function(v)
     if uiBoot then return end
-    local isHitbox = (v == "Hitbox")
+    local isHitbox = (v == "Hitbox" or v == "Line")
+    a742pLineMode = (v == "Line")
+    v2.set("a742pLineMode", a742pLineMode)
     a742pHitboxMode = isHitbox
     v2.set("a742pHitboxMode", isHitbox)
-    v2.set("blockDetectMode", isHitbox and "Hitbox" or "Cone")
+    v2.set("blockDetectMode", v)
     if isHitbox and _G.__CS_BLK_LOG and _G.__CS_BLK_LOG.clearConeWatchers then pcall(_G.__CS_BLK_LOG.clearConeWatchers) end
     if not isHitbox and a742pClearBoxes then pcall(a742pClearBoxes) end
     if a742pSyncLoop then pcall(a742pSyncLoop) end
@@ -14436,6 +14475,8 @@ CFG_UI["Telemetry"] = timingBlockSection:AddToggle("Telemetry", {
 local abTuneTabbox = blockTab:AddLeftGroupbox("Detection Tuning", "sliders")
 local hbBlockSection = abTuneTabbox:AddDependencyBox()
 hbBlockSection:SetupDependencies({ { CFG_UI["ABBlockMode"], "Hitbox" } })
+local lineBlockSection = abTuneTabbox:AddDependencyBox()
+lineBlockSection:SetupDependencies({ { CFG_UI["ABBlockMode"], "Line" } })
 local coneBlockSection = abTuneTabbox:AddDependencyBox()
 coneBlockSection:SetupDependencies({ { CFG_UI["ABBlockMode"], "Cone" } })
 
@@ -14453,16 +14494,77 @@ if a742pHitboxMode and a742pSyncLoop then
   task.defer(a742pSyncLoop)
 end
 
+function Host.lineSlider(id, text, minValue, maxValue, current, rounding, setter, key)
+  CFG_UI[id] = lineBlockSection:AddSlider(id, {
+    Text = text,
+    Min = minValue,
+    Max = maxValue,
+    Default = current,
+    Rounding = rounding,
+    Suffix = " st",
+    Callback = function(value)
+      if uiBoot then return end
+      setter(value)
+      v2.set(key, value)
+      if _G.__CS_BLK_LOG and _G.__CS_BLK_LOG.refreshPose then pcall(_G.__CS_BLK_LOG.refreshPose) end
+    end,
+  })
+end
+
+CFG_UI["ABLineWire"] = lineBlockSection:AddToggle("ABLineWire", {
+  Text = "Show Line Wireframe",
+  Default = a742pShowWire,
+  Callback = function(v)
+    if uiBoot then return end
+    a742pShowWire = v and true or false
+    v2.set("a742pShowWire", a742pShowWire)
+    if CFG_UI["ABHbWire"] and CFG_UI["ABHbWire"].SetValue then pcall(function() CFG_UI["ABHbWire"]:SetValue(a742pShowWire) end) end
+    if a742pSyncLoop then pcall(a742pSyncLoop) end
+  end,
+})
+Host.lineSlider("ABLineLen", "Line Length", 2, 60, a742pLineLen, 1, function(x) a742pLineLen = x end, "a742pLineLen")
+Host.lineSlider("ABLineW", "Line Width", 1, 10, a742pLineW, 1, function(x) a742pLineW = x end, "a742pLineW")
+Host.lineSlider("ABLineH", "Line Height", 1, 10, a742pLineH, 1, function(x) a742pLineH = x end, "a742pLineH")
+Host.lineSlider("ABLineOffset", "Line Start Offset", -4, 8, a742pLineOffset, 1, function(x) a742pLineOffset = x end, "a742pLineOffset")
+Host.lineSlider("ABLineY", "Line Height Offset", -3, 3, a742pLineY, 1, function(x) a742pLineY = x end, "a742pLineY")
+
+CFG_UI["ABLineZExp"] = lineBlockSection:AddToggle("ABLineZExp", {
+  Text = "Speed Predict (adds length)",
+  Default = a742pZExpOn,
+  Callback = function(v)
+    if uiBoot then return end
+    a742pZExpOn = v
+    v2.set("a742pZExpOn", v)
+    if CFG_UI["ABZExpOn"] and CFG_UI["ABZExpOn"].SetValue then pcall(function() CFG_UI["ABZExpOn"]:SetValue(v) end) end
+    if a742pSyncLoop then pcall(a742pSyncLoop) end
+  end,
+})
+
 CFG_UI["ABHbLen"] = hbBlockSection:AddSlider("ABHbLen", {
   Text = "Hitbox Length Scale",
   Min = 0.5,
-  Max = 3,
+  Max = 5,
   Default = a742pLenScale,
   Rounding = 2,
   Callback = function(value21l)
     if uiBoot then return end
     a742pLenScale = value21l
     v2.set("a742pLenScale", value21l)
+    if _G.__CS_BLK_LOG and _G.__CS_BLK_LOG.refreshPose then pcall(_G.__CS_BLK_LOG.refreshPose) end
+  end,
+})
+
+CFG_UI["ABHbExtra"] = hbBlockSection:AddSlider("ABHbExtra", {
+  Text = "Extra Length (studs)",
+  Min = 0,
+  Max = 40,
+  Default = a742pLenExtra,
+  Rounding = 1,
+  Suffix = " st",
+  Callback = function(value)
+    if uiBoot then return end
+    a742pLenExtra = value
+    v2.set("a742pLenExtra", value)
     if _G.__CS_BLK_LOG and _G.__CS_BLK_LOG.refreshPose then pcall(_G.__CS_BLK_LOG.refreshPose) end
   end,
 })
@@ -14496,7 +14598,7 @@ CFG_UI["ABZExpOn"] = hbBlockSection:AddToggle("ABZExpOn", {
 CFG_UI["ABZExpSens"] = hbBlockSection:AddSlider("ABZExpSens", {
   Text = "Z Predict Sensitivity",
   Min = 0.2,
-  Max = 2.5,
+  Max = 5,
   Default = a742pZExpSens,
   Rounding = 2,
   Callback = function(v)
@@ -14560,7 +14662,7 @@ CFG_UI["Facing"] = coneBlockSection:AddToggle("Facing", {
 CFG_UI["CircleRange"] = coneBlockSection:AddSlider("CircleRange", {
   Text = "Circle Range",
   Min = 5,
-  Max = 35,
+  Max = 70,
   Default = circleRange,
   Rounding = 1,
   Callback = function(val)
@@ -14574,7 +14676,7 @@ CFG_UI["CircleRange"] = coneBlockSection:AddSlider("CircleRange", {
 CFG_UI["VisRange"] = coneBlockSection:AddSlider("VisRange", {
   Text = "Cone Length",
   Min = 2,
-  Max = 25,
+  Max = 60,
   Default = visionRange,
   Rounding = 1,
   Callback = function(value24)
@@ -27232,6 +27334,7 @@ local Host = ...
 -- Services.
 local lightingService = game:GetService("Lighting")
 local materialService = game:GetService("MaterialService")
+local workspaceService = game:GetService("Workspace")
 local terrain = game:GetService("Workspace"):FindFirstChildOfClass("Terrain")
 
 -- Constants.
@@ -27257,7 +27360,7 @@ local MODES = {
 			ExposureCompensation = 0.1, GeographicLatitude = 25,
 		},
 		effects = {
-			{ "SunRaysEffect", { Intensity = 0.08, Spread = 0.6 } },
+			{ "SunRaysEffect", { Intensity = 0.2, Spread = 0.75 } },
 			{ "ColorCorrectionEffect", { Saturation = 0.08, Contrast = 0.06, TintColor = Color3.fromRGB(255, 250, 242) } },
 		},
 	},
@@ -27288,10 +27391,11 @@ local PRESETS = {
 		effects = {
 			{ "ColorCorrectionEffect", { Saturation = 0.2, Contrast = 0.2, Brightness = 0.01, TintColor = Color3.fromRGB(255, 250, 244) } },
 			{ "BloomEffect", { Intensity = 0.35, Size = 32, Threshold = 1.0 } },
-			{ "SunRaysEffect", { Intensity = 0.1, Spread = 0.8 } },
+			{ "SunRaysEffect", { Intensity = 0.3, Spread = 0.9 } },
 			{ "DepthOfFieldEffect", { FarIntensity = 0.1, FocusDistance = 90, InFocusRadius = 70, NearIntensity = 0 } },
-			{ "Atmosphere", { Density = 0.2, Offset = 0.12, Color = Color3.fromRGB(200, 208, 222), Decay = Color3.fromRGB(125, 132, 148), Glare = 0.2, Haze = 0.5 } },
+			{ "Atmosphere", { Density = 0.2, Offset = 0.12, Color = Color3.fromRGB(200, 208, 222), Decay = Color3.fromRGB(125, 132, 148), Glare = 0.5, Haze = 0.5 } },
 		},
+		floors = true,
 		lighting = { EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, ShadowSoftness = 0.15, ExposureCompensation = 0.12 },
 		props = {
 			{ lightingService, "GlobalShadows", true },
@@ -27318,11 +27422,23 @@ local PRESETS = {
 		effects = {
 			{ "ColorCorrectionEffect", { Saturation = 0.22, Contrast = 0.22, Brightness = 0.02 } },
 			{ "Atmosphere", { Density = 0.25, Offset = 0.1, Color = Color3.fromRGB(195, 203, 215), Decay = Color3.fromRGB(120, 128, 142), Glare = 0, Haze = 0.8 } },
-			{ "SunRaysEffect", { Intensity = 0.08, Spread = 0.7 } },
+			{ "SunRaysEffect", { Intensity = 0.18, Spread = 0.8 } },
 		},
 		lighting = { ExposureCompensation = 0.1, ShadowSoftness = 0.3, EnvironmentSpecularScale = 1, EnvironmentDiffuseScale = 1 },
 		props = {
 			{ lightingService, "GlobalShadows", true },
+			{ materialService, "Use2022Materials", true, true },
+		},
+	},
+	{
+		id = "Floors", text = "RTX Floor Reflections", side = "right", tip = "Makes any floor reflect the scene.",
+		effects = {
+			{ "BloomEffect", { Intensity = 0.15, Size = 16, Threshold = 1.3 } },
+		},
+		floors = true,
+		lighting = { EnvironmentSpecularScale = 1, EnvironmentDiffuseScale = 1 },
+		props = {
+			{ lightingService, "Technology", Enum.Technology.Future, true },
 			{ materialService, "Use2022Materials", true, true },
 		},
 	},
@@ -27363,7 +27479,7 @@ local PRESETS = {
 		effects = {
 			{ "ColorCorrectionEffect", { Saturation = 0.12, Contrast = 0.12, Brightness = 0.01, TintColor = Color3.fromRGB(255, 249, 241) } },
 			{ "BloomEffect", { Intensity = 0.18, Size = 20, Threshold = 1.4 } },
-			{ "SunRaysEffect", { Intensity = 0.06, Spread = 0.7 } },
+			{ "SunRaysEffect", { Intensity = 0.16, Spread = 0.8 } },
 			{ "DepthOfFieldEffect", { FarIntensity = 0.12, FocusDistance = 80, InFocusRadius = 60, NearIntensity = 0 } },
 			{ "Atmosphere", { Density = 0.22, Offset = 0.15, Color = Color3.fromRGB(198, 206, 218), Decay = Color3.fromRGB(120, 128, 142), Glare = 0.1, Haze = 0.6 } },
 		},
@@ -27394,7 +27510,7 @@ local PRESETS = {
 		id = "Golden", text = "Golden Hour", side = "left", tip = "Warm low sun with soft rays.",
 		effects = {
 			{ "ColorCorrectionEffect", { Brightness = 0.02, Saturation = 0.15, TintColor = Color3.fromRGB(255, 205, 158) } },
-			{ "SunRaysEffect", { Intensity = 0.14, Spread = 0.75 } },
+			{ "SunRaysEffect", { Intensity = 0.32, Spread = 0.85 } },
 			{ "BloomEffect", { Intensity = 0.2, Size = 22, Threshold = 1.3 } },
 		},
 		lighting = { ColorShift_Top = Color3.fromRGB(255, 170, 100) },
@@ -27434,7 +27550,15 @@ local PRESETS = {
 	},
 	{
 		id = "Rays", text = "Sun Rays", side = "right", tip = "Light shafts from the sun.",
-		effects = { { "SunRaysEffect", { Intensity = 0.25, Spread = 0.8 } } },
+		effects = { { "SunRaysEffect", { Intensity = 0.45, Spread = 0.9 } } },
+	},
+	{
+		id = "GodRays", text = "Volumetric God Rays", side = "right", tip = "Very strong light shafts with glare.",
+		effects = {
+			{ "SunRaysEffect", { Intensity = 0.7, Spread = 1 } },
+			{ "BloomEffect", { Intensity = 0.3, Size = 30, Threshold = 1.1 } },
+			{ "Atmosphere", { Density = 0.3, Offset = 0.2, Color = Color3.fromRGB(205, 205, 215), Decay = Color3.fromRGB(130, 130, 145), Glare = 1.2, Haze = 0.8 } },
+		},
 	},
 	{
 		id = "Sharp", text = "HD Sharp", side = "right", tip = "Crisper image with more contrast.",
@@ -27630,6 +27754,81 @@ function Shaders.applyPreset(owner, preset)
 	end
 end
 
+-- Floor reflections: raises Reflectance on large flat parts, scanned once in small chunks.
+local Floors = { active = false, parts = {}, originals = setmetatable({}, { __mode = "k" }), scanned = false, scanning = false, level = 0.28 }
+
+---Whether a part looks like a floor.
+function Floors.isFloor(part)
+	if not part:IsA("BasePart") or part:IsA("Terrain") or part.Transparency > 0.4 then
+		return false
+	end
+	local size = part.Size
+	if size.X * size.Z < 90 or part.CFrame.UpVector.Y < 0.95 then
+		return false
+	end
+	if size.Y > math.min(size.X, size.Z) * 0.7 then
+		return false
+	end
+	return part.Material ~= Enum.Material.Glass and part.Material ~= Enum.Material.Neon
+end
+
+---Apply or restore the reflectance of every known floor.
+function Floors.refresh()
+	for part in pairs(Floors.parts) do
+		if part.Parent then
+			local original = Floors.originals[part]
+			if original == nil then
+				original = part.Reflectance
+				Floors.originals[part] = original
+			end
+			part.Reflectance = Floors.active and math.max(original, Floors.level) or original
+		else
+			Floors.parts[part] = nil
+		end
+	end
+end
+
+---Find floors in the map without freezing the game.
+function Floors.scan()
+	if Floors.scanned or Floors.scanning then
+		return
+	end
+	Floors.scanning = true
+	task.spawn(function()
+		local root = workspaceService:FindFirstChild("Map") or workspaceService
+		local players = workspaceService:FindFirstChild("Players")
+		local count = 0
+		for _, part in ipairs(root:GetDescendants()) do
+			if Host.unloaded then
+				return
+			end
+			if not (players and part:IsDescendantOf(players)) and Floors.isFloor(part) then
+				Floors.parts[part] = true
+			end
+			count = count + 1
+			if count % 250 == 0 then
+				task.wait()
+			end
+		end
+		Floors.scanned = true
+		Floors.scanning = false
+		Floors.refresh()
+	end)
+end
+
+---Turn floor reflections on or off.
+function Floors.set(enabled)
+	if Floors.active == enabled then
+		return
+	end
+	Floors.active = enabled
+	if enabled and not Floors.scanned then
+		Floors.scan()
+	else
+		Floors.refresh()
+	end
+end
+
 ---Rebuild every enabled shader from scratch.
 function Shaders.apply()
 	if Host.unloaded then
@@ -27649,6 +27848,7 @@ function Shaders.apply()
 
 	if Shaders.count() == 0 then
 		Shaders.syncProps(true)
+		Floors.set(false)
 		return
 	end
 
@@ -27672,6 +27872,14 @@ function Shaders.apply()
 
 	Shaders.building = false
 	Shaders.syncProps(false)
+
+	local wantFloors = false
+	for _, preset in ipairs(PRESETS) do
+		if Shaders.enabled[preset.id] and preset.floors then
+			wantFloors = true
+		end
+	end
+	Floors.set(wantFloors)
 end
 
 ---Apply after a short delay so quick changes (slider drags) are merged.
@@ -27842,6 +28050,20 @@ do
 			Shaders.fpsWanted = value
 			if Shaders.fpsOn then
 				Shaders.setFps(true)
+			end
+		end,
+	})
+
+	settingsBox:AddSlider("YukiShaderFloor", {
+		Text = "Floor Reflection",
+		Min = 0.05,
+		Max = 0.6,
+		Default = 0.28,
+		Rounding = 2,
+		Callback = function(value)
+			Floors.level = value
+			if Floors.active then
+				Floors.refresh()
 			end
 		end,
 	})
