@@ -152,6 +152,7 @@ Host.Tabs.General = Window:AddTab("General", "settings")
 Host.Tabs.Items = Window:AddTab("Items", "package")
 Host.Tabs.Anti = Window:AddTab("Anti", "ban")
 Host.Tabs.Shaders = Window:AddTab("Shaders", "sun")
+Host.Tabs.LMS = Window:AddTab("LMS", "music")
 Host.Tabs.Extra = Window:AddTab("Extra", "dices")
 Host.Tabs.Credits = Window:AddTab("Credits", "heart")
 local settingsTab = Window:AddTab("UI Settings", "wrench")
@@ -28103,6 +28104,1612 @@ end
 
 end
 
+-- Module: yukiAsp.
+local function yukiAspModule(...)
+local Host = ...
+
+-- Services.
+local playersService = game:GetService("Players")
+local runService = game:GetService("RunService")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local userInputService = game:GetService("UserInputService")
+local workspaceService = game:GetService("Workspace")
+
+-- Constants.
+local localPlayer = playersService.LocalPlayer
+local ABILITY = "SpawnProtection"
+local HITBOX_SIZE = Vector3.new(6.2, 6.5, 8.5)
+local SHIELD_BREAK_ID = "72368725251506"
+local KILLER_DMG = { coolkid = 26.5, slasher = 20, johndoe = 28, azure = 22, noli = 25, ["1x1x1x1"] = 20, guest666 = 20, sixer = 20, nosferatu = 24 }
+local KILLER_WINDUP = { coolkid = 0.30, slasher = 0.30, johndoe = 0.40, azure = 0.35, noli = 0.35, ["1x1x1x1"] = 0.40, guest666 = 0.35, sixer = 0.35, nosferatu = 0.35 }
+local PRIORITY = { Elliot = true, Builderman = true, Dusekkar = true, Shedletsky = true, Guest1337 = true, Chance = true, TwoTime = true }
+local PROJ_KEYS = { "shockwave", "voidstar", "sword", "projectile", "corrupt", "entanglement", "infection", "nova", "spike", "shadow", "bat" }
+local DOT_ATTRS = { "Poisoned", "Bleeding", "Hemorrhage", "Hemmorhage", "Burning" }
+local HIT_TIMES = {}
+
+---Turn a comma separated id list into a set.
+---@param text string
+local function toSet(text)
+	local set = {}
+	for id in text:gmatch("%d+") do
+		set[id] = true
+	end
+	return set
+end
+
+local ATTACK_ANIMS = toSet("87259391926321,140703210927645,136007065400978,129843313690921,86709774283672,108807732150251,138040001965654,86096387000557,96959123077498,72722244508749,99625520747974,72182155407310,95802026624883,87547792346658,88557287105521,82605295530067,115706752305794,98105697395689,88287038085804,100926346851492,140671644163156,120748030255574,82036084568393,123548100869928,127040663332045,100725497418533,89448354637442,114159864966636,128647082364719,111415926592375,144729402831182,149382754027381,152406193748293,155783209463712,158934728164927,161204837592841,164527384912036,167849203748192,170284936182745,173562849103728,176849203718492,179284736192845,182563748192037,185849273618492,188284736192845,191562849103728,102228729296384,140242176732868,112809109188560,136323728355613,115026634746636,84116622032112,108907358619313,127793641088496,86174610237192,95079963655241,101199185291628,119942598489800,84307400688050,113037804008732,105200830849301,75330693422988,82221759983649,81702359653578,108610718831698,112395455254818,109431876587852,109348678063422,85853080745515,98733709078792,105840448036441,114742322778642,105415540898010,106300477136129,80516583309685,116581754553533,71834552297085,119583605486352,117173212095661,104910828105172,79980897195554,116527305931161,131406927389838,94317217837143,121954639447247,128856426573270,131123355704017,107444859834748,133709029886490")
+local ATTACK_SOUNDS = toSet("102228729296384,140242176732868,112809109188560,136323728355613,115026634746636,84116622032112,108907358619313,127793641088496,86174610237192,95079963655241,101199185291628,119942598489800,84307400688050,113037804008732,105200830849301,75330693422988,82221759983649,81702359653578,108610718831698,112395455254818,109431876587852,109348678063422,85853080745515,98733709078792,105840448036441,114742322778642,105415540898010,106300477136129,80516583309685,116581754553533,71834552297085,119583605486352,117173212095661,104910828105172,79980897195554,116527305931161,131406927389838,94317217837143,121954639447247,128856426573270,131123355704017,107444859834748,133709029886490")
+
+-- State.
+local Asp = {
+	enabled = false,
+	showEsp = false,
+	unloaded = false,
+	hooked = false,
+}
+local connections, killerWatchers, survivorWatchers, projectiles, espMap, pendingAttacks = {}, {}, {}, {}, {}, {}
+local killerCache = setmetatable({}, { __mode = "k" })
+local lastProtect = setmetatable({}, { __mode = "k" })
+local survFolder, killFolder = nil, nil
+local heartbeatConn, charAttrConn, charAncConn = nil, nil, nil
+local activeChar, activeRoot, activeHum = nil, nil, nil
+local pendingTarget, pendingExpire, pendingCast, currentProtected = nil, 0, nil, nil
+local holdUntil, nextCastAt, cooldownUntil = 0, 0, 0
+local guiCooldown, guiCooldownAt = 0, 0
+local network, remoteEvent = nil, nil
+local originalSetConnection, originalFireConnection, originalGet = nil, nil, nil
+local getConnectionName = localPlayer.Name .. "DusekkarGet"
+local cancelConnectionName = localPlayer.Name .. "DusekkarCancel"
+
+local losParams = RaycastParams.new()
+losParams.FilterType = Enum.RaycastFilterType.Exclude
+losParams.IgnoreWater = true
+
+local boxParams = OverlapParams.new()
+boxParams.FilterType = Enum.RaycastFilterType.Include
+boxParams.BruteForceAllSlow = true
+boxParams.MaxParts = 8
+
+---Keep a connection so it is cleaned on unload.
+local function addConnection(connection)
+	if connection then
+		connections[#connections + 1] = connection
+	end
+	return connection
+end
+
+---Normalize a name for loose matching.
+local function normalize(text)
+	return (tostring(text or ""):lower():gsub("0", "o"):gsub("[^%w]", ""))
+end
+
+---Ping in seconds from the cached value.
+local function getPing()
+	local ok, ms = pcall(Host.pingMs)
+	if ok and type(ms) == "number" and ms > 0 then
+		return math.clamp(ms / 1000, 0.02, 0.35)
+	end
+	return 0.06
+end
+
+---Whether the character is the local Dusekkar.
+local function isLocalDusekkar(char)
+	if not char or not char.Parent or not survFolder or char.Parent ~= survFolder then
+		return false
+	end
+	return tostring(char:GetAttribute("ActorDisplayName") or char:GetAttribute("CharacterName") or char.Name) == "Dusekkar"
+end
+
+local function isStunned(killer)
+	if killer:GetAttribute("Stunned") == true then
+		return true
+	end
+	local multipliers = killer:FindFirstChild("SpeedMultipliers")
+	local stunned = multipliers and multipliers:FindFirstChild("Stunned")
+	return stunned and stunned:IsA("NumberValue") and stunned.Value <= 0.01 or false
+end
+
+---Damage, kind and windup of a killer.
+local function getKillerInfo(killer)
+	local info = killerCache[killer]
+	if not info then
+		local name = normalize(killer:GetAttribute("ActorDisplayName") or killer:GetAttribute("CharacterName") or killer.Name)
+		for key, damage in pairs(KILLER_DMG) do
+			if name:find(key, 1, true) then
+				info = { dmg = damage, kind = key, wu = KILLER_WINDUP[key] or 0.35 }
+				killerCache[killer] = info
+				break
+			end
+		end
+		if not info then
+			return 25, "other", 0.35
+		end
+	end
+	return info.dmg * (tonumber(killer:GetAttribute("DamageMultiplier")) or 1), info.kind, info.wu
+end
+
+local function isRealSurvivor(model)
+	if not model or not model:IsA("Model") then
+		return false
+	end
+	if playersService:GetPlayerFromCharacter(model) then
+		return true
+	end
+	local username = model:GetAttribute("Username")
+	return type(username) == "string" and playersService:FindFirstChild(username) ~= nil
+end
+
+local function effectiveHealth(model, humanoid)
+	local health = humanoid.Health + (tonumber(humanoid:GetAttribute("Overhealth")) or tonumber(model:GetAttribute("Overhealth")) or 0)
+	local weakness = tonumber(model:GetAttribute("Weakness")) or 0
+	return weakness > 0 and health / (1 + weakness * 0.2) or health
+end
+
+local function incomingMultiplier(model)
+	local folder = model:FindFirstChild("ResistanceMultipliers")
+	if not folder then
+		return 1
+	end
+	local multiplier = 1
+	for _, value in ipairs(folder:GetChildren()) do
+		if value:IsA("NumberValue") and value.Value > 0 then
+			multiplier = multiplier * value.Value
+		end
+	end
+	return math.clamp(multiplier, 0.05, 3)
+end
+
+local function hasDamageOverTime(model)
+	for index = 1, #DOT_ATTRS do
+		local value = model:GetAttribute(DOT_ATTRS[index])
+		if value and value ~= false and value ~= 0 then
+			return true
+		end
+	end
+	return false
+end
+
+---Whether a world position is in front of the camera.
+local function isFacing(myPos, targetPos)
+	local camera = workspaceService.CurrentCamera
+	if not camera then
+		return false
+	end
+	local _, onScreen = camera:WorldToViewportPoint(targetPos)
+	if not onScreen then
+		return false
+	end
+	local toTarget = targetPos - camera.CFrame.Position
+	if toTarget.Magnitude < 0.01 then
+		return true
+	end
+	return camera.CFrame.LookVector:Dot(toTarget.Unit) >= ((targetPos - myPos).Magnitude <= 30 and 0 or 0.45)
+end
+
+---Line of sight that ignores characters and thin parts.
+local function hasLineOfSight(from, to)
+	local excluded = {
+		workspaceService:FindFirstChild("Players"), workspaceService:FindFirstChild("Hitboxes"),
+		workspaceService:FindFirstChild("Ragdolls"), workspaceService:FindFirstChild("Misc"),
+	}
+	losParams.FilterDescendantsInstances = excluded
+	local origin = from + Vector3.new(0, 1.5, 0)
+	local direction = (to + Vector3.new(0, 1.2, 0)) - origin
+	if direction.Magnitude < 1 then
+		return true
+	end
+	for _ = 1, 3 do
+		local result = workspaceService:Raycast(origin, direction, losParams)
+		if not result then
+			return true
+		end
+		local hit = result.Instance
+		if not hit.CanCollide or hit.Transparency >= 0.9 then
+			excluded[#excluded + 1] = hit
+			losParams.FilterDescendantsInstances = excluded
+		else
+			return false
+		end
+	end
+	return false
+end
+
+local function scoreOf(model, health, distance)
+	local role = tostring(model:GetAttribute("ActorDisplayName") or model.Name)
+	return (PRIORITY[role] and -8 or 0) + health * 2 + distance
+end
+
+---Whether a survivor would die from one hit of the given damage.
+local function oneHitInfo(model, myChar, myRoot, damage, checkView)
+	if not model or model == myChar or not isRealSurvivor(model) then
+		return false
+	end
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	if not humanoid or humanoid.Health <= 0 or not root or root.Anchored then
+		return false
+	end
+	if model:GetAttribute("Protecting") or model:GetAttribute("Protected") then
+		return false
+	end
+	local previous = lastProtect[model]
+	if previous and (os.clock() - previous) < 30.2 then
+		return false
+	end
+	if (root.Position - myRoot.Position).Magnitude > 93 then
+		return false
+	end
+	local health = effectiveHealth(model, humanoid)
+	if health > damage * incomingMultiplier(model) then
+		return false
+	end
+	if checkView and not isFacing(myRoot.Position, root.Position) then
+		return false
+	end
+	return true, root, health
+end
+
+local function clearEsp()
+	for model, highlight in pairs(espMap) do
+		if highlight then
+			pcall(function()
+				highlight:Destroy()
+			end)
+		end
+		espMap[model] = nil
+	end
+end
+
+---Highlight survivors that would die from one hit.
+local function updateEsp(myChar, myRoot, maxDamage)
+	if not Asp.enabled or not Asp.showEsp or not survFolder or not myChar or not myRoot or maxDamage <= 0 then
+		clearEsp()
+		return 0
+	end
+	local keep, count = {}, 0
+	for _, survivor in ipairs(survFolder:GetChildren()) do
+		if oneHitInfo(survivor, myChar, myRoot, maxDamage, false) then
+			count = count + 1
+			keep[survivor] = true
+			if not espMap[survivor] or not espMap[survivor].Parent then
+				local highlight = Instance.new("Highlight")
+				highlight.Name = "SpawnProtectMark"
+				highlight.FillColor = Color3.fromRGB(0, 210, 255)
+				highlight.OutlineColor = Color3.fromRGB(0, 225, 255)
+				highlight.FillTransparency = 0.88
+				highlight.OutlineTransparency = 0.15
+				highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				highlight.Adornee = survivor
+				highlight.Parent = survivor
+				espMap[survivor] = highlight
+			end
+		end
+	end
+	for model, highlight in pairs(espMap) do
+		if not keep[model] or not model.Parent then
+			if highlight then
+				pcall(function()
+					highlight:Destroy()
+				end)
+			end
+			espMap[model] = nil
+		end
+	end
+	return count
+end
+
+---Remaining cooldown of the ability.
+local function getCooldown()
+	local now = os.clock()
+	if now - guiCooldownAt >= 0.2 then
+		guiCooldownAt = now
+		guiCooldown = 0
+		local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui")
+		local mainUi = playerGui and playerGui:FindFirstChild("MainUI")
+		local container = mainUi and mainUi:FindFirstChild("AbilityContainer")
+		local button = container and container:FindFirstChild(ABILITY)
+		if button then
+			for _, descendant in ipairs(button:GetDescendants()) do
+				if descendant:IsA("TextLabel") and descendant.Visible then
+					local number = tonumber(descendant.Text:match("%d+%.?%d*"))
+					if number and number > 0 then
+						guiCooldown = number
+						break
+					end
+				end
+			end
+		end
+	end
+	return math.max(guiCooldown, cooldownUntil - now, 0)
+end
+
+---Aim fallback while no target is queued.
+local function manualTarget()
+	local camera = workspaceService.CurrentCamera
+	if not activeChar or not activeRoot or not survFolder or not camera then
+		return nil
+	end
+	local maxPixels = camera.ViewportSize.Y * 0.2
+	local reference
+	if userInputService.KeyboardEnabled and not userInputService.TouchEnabled then
+		reference = userInputService:GetMouseLocation()
+	else
+		local point = camera:WorldToViewportPoint((camera.CFrame * CFrame.new(0, 0, -500)).Position)
+		reference = Vector2.new(point.X, point.Y)
+	end
+	local best, bestPixels = nil, maxPixels
+	for _, model in ipairs(survFolder:GetChildren()) do
+		if model ~= activeChar and model:IsA("Model") and model.PrimaryPart and (activeRoot.Position - model.PrimaryPart.Position).Magnitude <= 95 then
+			local viewport, onScreen = camera:WorldToViewportPoint(model.PrimaryPart.Position)
+			if onScreen then
+				local pixels = (Vector2.new(viewport.X, viewport.Y) - reference).Magnitude
+				if pixels <= bestPixels then
+					bestPixels, best = pixels, model
+				end
+			end
+		end
+	end
+	return best
+end
+
+---Answer the server target request with the queued survivor.
+local function bindGet(fallback)
+	if not network or type(network.SetConnection) ~= "function" then
+		return
+	end
+	pcall(originalSetConnection or network.SetConnection, network, getConnectionName, "REMOTE_FUNCTION", function(...)
+		if not Asp.unloaded and Asp.enabled and pendingTarget and pendingTarget.Parent and os.clock() <= pendingExpire then
+			local target = pendingTarget
+			pendingTarget = nil
+			return target
+		end
+		return type(fallback) == "function" and fallback(...) or manualTarget()
+	end)
+end
+
+---Install the network hooks once, the first time the feature is enabled.
+local function installHooks()
+	if Asp.hooked or not network then
+		return
+	end
+	local hookFn = (typeof(hookfunction) == "function" and hookfunction) or (typeof(replaceclosure) == "function" and replaceclosure)
+	if not hookFn then
+		return
+	end
+	Asp.hooked = true
+
+	if type(network.SetConnection) == "function" then
+		pcall(function()
+			originalSetConnection = hookFn(network.SetConnection, function(self, name, kind, callback)
+				if not Asp.unloaded and name == getConnectionName and kind == "REMOTE_FUNCTION" and type(callback) == "function" then
+					originalGet = callback
+					return originalSetConnection(self, name, kind, function(...)
+						if not Asp.unloaded and Asp.enabled and pendingTarget and pendingTarget.Parent and os.clock() <= pendingExpire then
+							local target = pendingTarget
+							pendingTarget = nil
+							return target
+						end
+						return callback(...)
+					end)
+				end
+				return originalSetConnection(self, name, kind, callback)
+			end)
+		end)
+	end
+
+	if type(network.FireServerConnection) == "function" then
+		pcall(function()
+			originalFireConnection = hookFn(network.FireServerConnection, function(self, name, kind, ...)
+				if not Asp.unloaded and Asp.enabled and name == cancelConnectionName and os.clock() < holdUntil then
+					return nil
+				end
+				return originalFireConnection(self, name, kind, ...)
+			end)
+		end)
+	end
+end
+
+local function canCast(now)
+	if not Asp.enabled or not activeChar or not activeRoot or not survFolder then
+		return false
+	end
+	if now < nextCastAt or getCooldown() > 0 or activeChar:GetAttribute("Protecting") or pendingCast then
+		return false
+	end
+	local others = 0
+	for _, model in ipairs(survFolder:GetChildren()) do
+		if model ~= activeChar and model:GetAttribute("Protecting") then
+			others = others + 1
+		end
+	end
+	return others < 2
+end
+
+---Cast Spawn Protection on a target.
+local function castProtect(target)
+	local now = os.clock()
+	if not canCast(now) then
+		return false
+	end
+	local targetRoot = target:FindFirstChild("HumanoidRootPart") or target.PrimaryPart
+	if targetRoot then
+		local lookPos = Vector3.new(targetRoot.Position.X, activeRoot.Position.Y, targetRoot.Position.Z)
+		if (lookPos - activeRoot.Position).Magnitude > 0.1 then
+			activeRoot.CFrame = CFrame.lookAt(activeRoot.Position, lookPos)
+		end
+	end
+	pendingTarget, pendingExpire, holdUntil = target, now + 1.5, now + 3.6
+	pendingCast, nextCastAt = { target = target, at = now }, now + 0.6
+	local ok = network and type(network.FireServerConnection) == "function" and pcall(network.FireServerConnection, network, "UseActorAbility", "REMOTE_EVENT", ABILITY)
+	if not ok and remoteEvent then
+		pcall(function()
+			remoteEvent:FireServer("UseActorAbility", { buffer.fromstring("\003\015\000\000\000SpawnProtection") })
+		end)
+	end
+	return true
+end
+
+---Queue a killer attack so the cast lands before the hit.
+local function registerAttack(killer, track)
+	if Asp.unloaded or not Asp.enabled or not activeChar then
+		return
+	end
+	local now = os.clock()
+	local _, _, windup = getKillerInfo(killer)
+	local hitOffset = windup
+	if track then
+		local ok, time = pcall(track.GetTimeOfKeyframe, track, "Hit")
+		if ok and type(time) == "number" and time > 0 then
+			hitOffset = time
+		else
+			local id = track.Animation and tostring(track.Animation.AnimationId or ""):match("%d+")
+			if id and HIT_TIMES[id] then
+				hitOffset = HIT_TIMES[id]
+			end
+		end
+	end
+	for index = 1, #pendingAttacks do
+		local attack = pendingAttacks[index]
+		if attack.killer == killer then
+			if track and not attack.track and (now - attack.at) < 0.35 then
+				attack.track, attack.at, attack.hitOff = track, now, hitOffset
+				return
+			elseif attack.track == track or (not track and (now - attack.at) < 0.25) then
+				return
+			end
+		end
+	end
+	pendingAttacks[#pendingAttacks + 1] = { killer = killer, track = track, at = now, hitOff = hitOffset }
+end
+
+---Pick the survivor the incoming strike will hit.
+local function resolveStrike(killerRoot, damage, timeAhead, ping)
+	local velocity = killerRoot.AssemblyLinearVelocity
+	local flatVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+	local speed = flatVelocity.Magnitude
+	local predicted = killerRoot.Position + velocity * timeAhead
+	local look = Vector3.new(killerRoot.CFrame.LookVector.X, 0, killerRoot.CFrame.LookVector.Z)
+	local strikeRange = math.min(20, 11.5 + speed * ping)
+	local queryList, partMap, best, bestScore = {}, {}, nil, math.huge
+
+	for _, survivor in ipairs(survFolder:GetChildren()) do
+		local ok, survivorRoot, health = oneHitInfo(survivor, activeChar, activeRoot, damage, true)
+		if ok then
+			local offset = (survivorRoot.Position + survivorRoot.AssemblyLinearVelocity * timeAhead) - predicted
+			local distance = offset.Magnitude
+			if distance <= 20 then
+				local query = survivor:FindFirstChild("QueryHitbox") or survivorRoot
+				queryList[#queryList + 1] = query
+				partMap[query] = { m = survivor, r = survivorRoot, hp = health, d = distance }
+				if distance <= strikeRange then
+					local flat = Vector3.new(offset.X, 0, offset.Z)
+					local aligned = distance <= 6.5 or (flat.Magnitude > 0.01 and look.Magnitude > 0.01 and look.Unit:Dot(flat.Unit) >= 0.35 and (speed < 6 or flatVelocity.Unit:Dot(flat.Unit) >= 0.45))
+					if aligned and hasLineOfSight(activeRoot.Position, survivorRoot.Position) then
+						local score = scoreOf(survivor, health, distance)
+						if score < bestScore then
+							bestScore, best = score, survivor
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if #queryList > 0 then
+		boxParams.FilterDescendantsInstances = queryList
+		local forward = look.Magnitude > 0.01 and look.Unit or Vector3.new(0, 0, -1)
+		local hits = workspaceService:GetPartBoundsInBox(CFrame.lookAt(predicted, predicted + forward) * CFrame.new(0, 0, -(3.5 + ping * 8)), HITBOX_SIZE, boxParams)
+		local hitBest, hitScore = nil, math.huge
+		for index = 1, #hits do
+			local info = partMap[hits[index]]
+			if info and hasLineOfSight(activeRoot.Position, info.r.Position) then
+				local score = scoreOf(info.m, info.hp, info.d) - 500
+				if score < hitScore then
+					hitScore, hitBest = score, info.m
+				end
+			end
+		end
+		if hitBest then
+			best = hitBest
+		end
+	end
+	return best
+end
+
+local function processAttacks(now, ping)
+	if #pendingAttacks == 0 then
+		return
+	end
+	local lead = math.clamp(ping + 0.06, 0.08, 0.55)
+	for index = #pendingAttacks, 1, -1 do
+		local attack = pendingAttacks[index]
+		local killer = attack.killer
+		if not killer.Parent or not activeChar or isStunned(killer) or (now - attack.at) > 1.5 or (attack.track and not attack.track.IsPlaying) then
+			table.remove(pendingAttacks, index)
+		else
+			local remaining = attack.track and ((attack.hitOff - attack.track.TimePosition) / math.max(attack.track.Speed, 0.01)) or (attack.hitOff - (now - attack.at))
+			if remaining < -0.22 then
+				table.remove(pendingAttacks, index)
+			elseif remaining <= lead then
+				local killerRoot = killer:FindFirstChild("HumanoidRootPart") or killer.PrimaryPart
+				local killerHum = killer:FindFirstChildOfClass("Humanoid")
+				if killerRoot and killerHum and killerHum.Health > 0 then
+					local target = resolveStrike(killerRoot, getKillerInfo(killer), math.max(remaining, 0), ping)
+					if target and castProtect(target) then
+						table.remove(pendingAttacks, index)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function isActionAnimation(killer)
+	local humanoid = killer:FindFirstChildOfClass("Humanoid")
+	local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		return false
+	end
+	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+		if track.IsPlaying and track.Priority.Value >= Enum.AnimationPriority.Action.Value then
+			return true
+		end
+	end
+	return false
+end
+
+---Look for threats that are not covered by a swing cue.
+local function scanThreats(now, ping, maxDamage)
+	local best, bestScore = nil, math.huge
+	for _, killer in ipairs(killFolder:GetChildren()) do
+		if not isStunned(killer) then
+			local killerRoot = killer:FindFirstChild("HumanoidRootPart") or killer.PrimaryPart
+			local killerHum = killer:FindFirstChildOfClass("Humanoid")
+			if killerRoot and killerHum and killerHum.Health > 0 then
+				local damage, kind = getKillerInfo(killer)
+				local flatVelocity = Vector3.new(killerRoot.AssemblyLinearVelocity.X, 0, killerRoot.AssemblyLinearVelocity.Z)
+				local speed = flatVelocity.Magnitude
+				local look = Vector3.new(killerRoot.CFrame.LookVector.X, 0, killerRoot.CFrame.LookVector.Z)
+
+				for _, survivor in ipairs(survFolder:GetChildren()) do
+					local ok, survivorRoot, health = oneHitInfo(survivor, activeChar, activeRoot, damage, true)
+					if ok then
+						local toSurvivor = survivorRoot.Position - killerRoot.Position
+						local flat, distance = Vector3.new(toSurvivor.X, 0, toSurvivor.Z), toSurvivor.Magnitude
+						local bonus = nil
+						if kind == "noli" and speed >= 48 and distance <= 38 and flat.Magnitude > 0.01 and flatVelocity.Unit:Dot(flat.Unit) >= 0.85 then
+							bonus = -200
+						elseif kind == "1x1x1x1" and speed <= 4 and distance <= 72 and flat.Magnitude > 0.01 and look.Magnitude > 0.01 and look.Unit:Dot(flat.Unit) >= 0.94 and isActionAnimation(killer) then
+							bonus = -100
+						elseif (kind == "nosferatu" or kind == "johndoe") and distance <= 22 then
+							local survivorHum = survivor:FindFirstChildOfClass("Humanoid")
+							if (survivorHum and survivorHum.WalkSpeed <= 3) or survivor:GetAttribute("Hooked") or survivor:GetAttribute("Trapped") then
+								bonus = -150
+							end
+						elseif health <= 8 and distance <= 32 and hasDamageOverTime(survivor) then
+							bonus = -50
+						end
+						if bonus and hasLineOfSight(activeRoot.Position, survivorRoot.Position) then
+							local score = scoreOf(survivor, health, distance) + bonus
+							if score < bestScore then
+								bestScore, best = score, survivor
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not best and next(projectiles) then
+		for instance, data in pairs(projectiles) do
+			local part = data.part
+			if not instance.Parent or not part or not part.Parent then
+				projectiles[instance] = nil
+			else
+				local position, velocity = part.Position, part.AssemblyLinearVelocity
+				if velocity.Magnitude < 2 then
+					velocity = data.isNew and (part.CFrame.LookVector * 65) or ((position - data.lastPos) / math.max(now - data.lastTime, 0.016))
+				end
+				data.lastPos, data.lastTime, data.isNew = position, now, false
+				local speed = velocity.Magnitude
+				for _, survivor in ipairs(survFolder:GetChildren()) do
+					local ok, survivorRoot, health = oneHitInfo(survivor, activeChar, activeRoot, maxDamage, true)
+					if ok then
+						local survivorPos = survivorRoot.Position + survivorRoot.AssemblyLinearVelocity * ping
+						local toSurvivor = survivorPos - position
+						local distance = toSurvivor.Magnitude
+						local hit = distance <= 7.5
+						if not hit and speed > 8 and distance <= 46 and distance > 0.01 and velocity.Unit:Dot(toSurvivor.Unit) >= 0.78 then
+							local time = toSurvivor:Dot(velocity) / (speed * speed)
+							hit = time >= 0 and time <= (0.45 + ping) and ((position + velocity * time) - survivorPos).Magnitude <= 6.5
+						end
+						if hit and hasLineOfSight(activeRoot.Position, survivorRoot.Position) then
+							local score = scoreOf(survivor, health, distance)
+							if score < bestScore then
+								bestScore, best = score, survivor
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function registerProjectile(instance, isHitbox)
+	if Asp.unloaded or projectiles[instance] or not instance or not instance.Parent then
+		return
+	end
+	if isHitbox and activeChar and instance:IsDescendantOf(activeChar) then
+		return
+	end
+	if not isHitbox then
+		local lower, matched = instance.Name:lower(), false
+		for index = 1, #PROJ_KEYS do
+			if lower:find(PROJ_KEYS[index], 1, true) then
+				matched = true
+				break
+			end
+		end
+		if not matched then
+			return
+		end
+	end
+	local part = instance:IsA("BasePart") and instance or (instance:IsA("Model") and (instance.PrimaryPart or instance:FindFirstChildWhichIsA("BasePart", true)))
+	if part then
+		projectiles[instance] = { part = part, lastPos = part.Position, lastTime = os.clock(), isNew = true }
+	end
+end
+
+local function watchProjectileFolder(folder, isHitbox)
+	if not folder then
+		return
+	end
+	for _, child in ipairs(folder:GetChildren()) do
+		registerProjectile(child, isHitbox)
+	end
+	addConnection(folder.ChildAdded:Connect(function(child)
+		registerProjectile(child, isHitbox)
+	end))
+	addConnection(folder.ChildRemoved:Connect(function(child)
+		projectiles[child] = nil
+	end))
+end
+
+local function watchSurvivor(survivor)
+	if Asp.unloaded or not survivor:IsA("Model") or survivorWatchers[survivor] then
+		return
+	end
+	local list = {}
+	local function clean()
+		for index = 1, #list do
+			pcall(function()
+				list[index]:Disconnect()
+			end)
+		end
+		table.clear(list)
+		survivorWatchers[survivor] = nil
+	end
+	survivorWatchers[survivor] = clean
+	list[1] = survivor:GetAttributeChangedSignal("Protected"):Connect(function()
+		lastProtect[survivor] = os.clock()
+	end)
+	list[2] = survivor.DescendantAdded:Connect(function(descendant)
+		if descendant:IsA("Sound") and currentProtected == survivor and tostring(descendant.SoundId or ""):match("%d+") == SHIELD_BREAK_ID then
+			currentProtected = nil
+		end
+	end)
+	list[3] = survivor.AncestryChanged:Connect(function(_, parent)
+		if not parent then
+			clean()
+		end
+	end)
+end
+
+local function watchKiller(killer)
+	if Asp.unloaded or not killer:IsA("Model") or killerWatchers[killer] then
+		return
+	end
+	local list, hooked = {}, {}
+	local function clean()
+		for index = 1, #list do
+			pcall(function()
+				list[index]:Disconnect()
+			end)
+		end
+		table.clear(list)
+		killerWatchers[killer] = nil
+	end
+	killerWatchers[killer] = clean
+	local humanoid = killer:FindFirstChildOfClass("Humanoid") or killer:WaitForChild("Humanoid", 5)
+	if not humanoid or Asp.unloaded then
+		clean()
+		return
+	end
+	local animator = humanoid:FindFirstChildOfClass("Animator") or humanoid:WaitForChild("Animator", 3)
+	if animator then
+		list[#list + 1] = animator.AnimationPlayed:Connect(function(track)
+			local id = track and track.Animation and tostring(track.Animation.AnimationId or ""):match("%d+")
+			if id and ATTACK_ANIMS[id] then
+				registerAttack(killer, track)
+			end
+		end)
+	end
+	local function hookSound(sound)
+		if hooked[sound] then
+			return
+		end
+		local id = tostring(sound.SoundId or ""):match("%d+")
+		if id and ATTACK_SOUNDS[id] then
+			hooked[sound] = true
+			list[#list + 1] = sound.Played:Connect(function()
+				registerAttack(killer, nil)
+			end)
+		end
+	end
+	for _, descendant in ipairs(killer:GetDescendants()) do
+		if descendant:IsA("Sound") then
+			hookSound(descendant)
+		end
+	end
+	list[#list + 1] = killer.DescendantAdded:Connect(function(descendant)
+		if descendant:IsA("Sound") then
+			hookSound(descendant)
+		end
+	end)
+	list[#list + 1] = killer.AncestryChanged:Connect(function(_, parent)
+		if not parent then
+			clean()
+		end
+	end)
+end
+
+local function bindPlayersFolder(folder)
+	local function bindSub(sub)
+		if sub.Name == "Killers" then
+			killFolder = sub
+			for _, killer in ipairs(sub:GetChildren()) do
+				task.spawn(watchKiller, killer)
+			end
+			addConnection(sub.ChildAdded:Connect(function(killer)
+				task.spawn(watchKiller, killer)
+			end))
+		elseif sub.Name == "Survivors" then
+			survFolder = sub
+			for _, survivor in ipairs(sub:GetChildren()) do
+				watchSurvivor(survivor)
+			end
+			addConnection(sub.ChildAdded:Connect(watchSurvivor))
+		end
+	end
+	for _, sub in ipairs(folder:GetChildren()) do
+		bindSub(sub)
+	end
+	addConnection(folder.ChildAdded:Connect(bindSub))
+end
+
+local function bindMap(map)
+	watchProjectileFolder(map:FindFirstChild("Ingame"), false)
+	addConnection(map.ChildAdded:Connect(function(child)
+		if child.Name == "Ingame" then
+			watchProjectileFolder(child, false)
+		end
+	end))
+end
+
+local function stopLoop()
+	if heartbeatConn then
+		heartbeatConn:Disconnect()
+		heartbeatConn = nil
+	end
+	table.clear(pendingAttacks)
+	clearEsp()
+end
+
+local function startLoop()
+	if heartbeatConn or Asp.unloaded or not Asp.enabled then
+		return
+	end
+	local accumulator, espAccumulator, eligible = 0, 0, 0
+	heartbeatConn = runService.Heartbeat:Connect(function(dt)
+		accumulator = accumulator + dt
+		espAccumulator = espAccumulator + dt
+		if accumulator < 0.035 then
+			return
+		end
+		accumulator = 0
+		if Asp.unloaded or not Asp.enabled or not activeChar or not activeRoot or not activeHum or activeHum.Health <= 0 or not isLocalDusekkar(activeChar) then
+			activeChar, activeRoot, activeHum = nil, nil, nil
+			stopLoop()
+			return
+		end
+		local now = os.clock()
+		if pendingCast and (now - pendingCast.at) > 1.2 then
+			pendingCast, nextCastAt = nil, now + 0.45
+		end
+		if not survFolder or not killFolder then
+			return
+		end
+
+		local maxDamage = 0
+		for _, killer in ipairs(killFolder:GetChildren()) do
+			local humanoid = killer:FindFirstChildOfClass("Humanoid")
+			if humanoid and humanoid.Health > 0 then
+				local damage = getKillerInfo(killer)
+				if damage > maxDamage then
+					maxDamage = damage
+				end
+			end
+		end
+		if espAccumulator >= (dt > 0.035 and 0.45 or 0.2) then
+			espAccumulator = 0
+			eligible = updateEsp(activeChar, activeRoot, maxDamage)
+		end
+		local ping = getPing()
+		processAttacks(now, ping)
+		if maxDamage > 0 and canCast(now) and (eligible > 0 or not Asp.showEsp) then
+			local target = scanThreats(now, ping, maxDamage)
+			if target then
+				castProtect(target)
+			end
+		end
+	end)
+end
+
+---Check whether the current character is Dusekkar and start or stop the loop.
+local function syncChar(char)
+	if charAttrConn then
+		charAttrConn:Disconnect()
+		charAttrConn = nil
+	end
+	if charAncConn then
+		charAncConn:Disconnect()
+		charAncConn = nil
+	end
+	activeChar, activeRoot, activeHum, pendingCast, currentProtected = nil, nil, nil, nil, nil
+	stopLoop()
+	if Asp.unloaded or not char then
+		return
+	end
+	local function check()
+		if Asp.unloaded or char ~= localPlayer.Character then
+			return
+		end
+		if isLocalDusekkar(char) then
+			activeChar = char
+			activeRoot = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+			activeHum = char:FindFirstChildOfClass("Humanoid")
+			if Asp.enabled then
+				bindGet(originalGet)
+				task.delay(0.6, function()
+					if not Asp.unloaded and Asp.enabled and activeChar == char then
+						bindGet(originalGet)
+					end
+				end)
+			end
+			if not charAttrConn then
+				charAttrConn = char:GetAttributeChangedSignal("Protecting"):Connect(function()
+					if char:GetAttribute("Protecting") then
+						cooldownUntil = os.clock() + 35
+						if pendingCast then
+							lastProtect[pendingCast.target], currentProtected, pendingCast = os.clock(), pendingCast.target, nil
+						end
+					else
+						task.delay(0.3, function()
+							if not char:GetAttribute("Protecting") then
+								currentProtected = nil
+							end
+						end)
+					end
+				end)
+			end
+			startLoop()
+		elseif activeChar == char then
+			activeChar, activeRoot, activeHum = nil, nil, nil
+			stopLoop()
+		end
+	end
+	task.delay(0.2, check)
+	charAncConn = char.AncestryChanged:Connect(function()
+		if char == localPlayer.Character then
+			check()
+		end
+	end)
+end
+
+---Turn the feature on or off.
+function Asp.setEnabled(value)
+	Asp.enabled = value == true
+	if Asp.enabled then
+		installHooks()
+		if localPlayer.Character then
+			syncChar(localPlayer.Character)
+		end
+	else
+		pendingTarget = nil
+		stopLoop()
+	end
+end
+
+-- Setup.
+task.spawn(function()
+	local ok = pcall(function()
+		local modules = replicatedStorage:WaitForChild("Modules", 10)
+		local folder = modules and modules:WaitForChild("Network", 10)
+		local module = folder and folder:WaitForChild("Network", 10)
+		if module then
+			network = Host.require(module)
+			remoteEvent = module:FindFirstChildOfClass("RemoteEvent")
+		end
+	end)
+	if not ok then
+		return
+	end
+
+	local killers = replicatedStorage:FindFirstChild("Assets") and replicatedStorage.Assets:FindFirstChild("Killers")
+	if not killers then
+		return
+	end
+	for _, folder in ipairs(killers:GetChildren()) do
+		local configModule = folder:FindFirstChild("Config")
+		if configModule and configModule:IsA("ModuleScript") then
+			local okRequire, config = pcall(Host.require, configModule)
+			if okRequire and type(config) == "table" then
+				local key = normalize(config.DisplayName or folder.Name)
+				local damage = config.StabDamage or config.SlashDamage or config.SwingDamage or config.AttackDamage or config.Damage
+				local windup = config.StabWindup or config.SlashWindup or config.SwingWindup or config.AttackWindup or config.Windup
+				for name in pairs(KILLER_DMG) do
+					if key:find(name, 1, true) then
+						if type(damage) == "number" and damage > 0 then
+							KILLER_DMG[name] = damage
+						end
+						if type(windup) == "number" and windup > 0 then
+							KILLER_WINDUP[name] = windup
+						end
+						break
+					end
+				end
+				if type(config.Animations) == "table" and type(windup) == "number" and windup > 0 then
+					for animName, animId in pairs(config.Animations) do
+						local lower = tostring(animName):lower()
+						if lower:find("slash") or lower:find("stab") or lower:find("swing") or lower:find("attack") or lower:find("m1") then
+							local id = tostring(animId):match("%d+")
+							if id then
+								ATTACK_ANIMS[id] = true
+								HIT_TIMES[id] = windup
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+if workspaceService:FindFirstChild("Players") then
+	bindPlayersFolder(workspaceService.Players)
+end
+if workspaceService:FindFirstChild("Map") then
+	bindMap(workspaceService.Map)
+end
+watchProjectileFolder(workspaceService:FindFirstChild("Hitboxes"), true)
+addConnection(workspaceService.ChildAdded:Connect(function(child)
+	if child.Name == "Players" then
+		bindPlayersFolder(child)
+	elseif child.Name == "Map" then
+		bindMap(child)
+	elseif child.Name == "Hitboxes" then
+		watchProjectileFolder(child, true)
+	end
+end))
+addConnection(localPlayer.CharacterAdded:Connect(syncChar))
+
+-- Interface.
+do
+	local panel = Host.survPanels and Host.survPanels.Dusekkar
+	if panel and panel.tabbox then
+		local tab = panel.tabbox:AddTab("Auto Spawn Protect")
+		tab:AddToggle("asp_enabled", {
+			Text = "Auto Spawn Protect",
+			Tooltip = "Casts Spawn Protection on survivors that would die from one hit.",
+			Default = false,
+			Callback = function(value)
+				Asp.setEnabled(value)
+			end,
+		})
+		tab:AddToggle("asp_esp", {
+			Text = "Mark One-Hit Survivors",
+			Tooltip = "Highlights survivors that one hit would kill.",
+			Default = false,
+			Callback = function(value)
+				Asp.showEsp = value == true
+				if not Asp.showEsp then
+					clearEsp()
+				end
+			end,
+		})
+	end
+end
+
+-- Cleanup.
+table.insert(Host.cleanup, function()
+	Asp.unloaded = true
+	Asp.enabled = false
+	stopLoop()
+	if charAttrConn then
+		charAttrConn:Disconnect()
+		charAttrConn = nil
+	end
+	if charAncConn then
+		charAncConn:Disconnect()
+		charAncConn = nil
+	end
+	for index = 1, #connections do
+		pcall(function()
+			connections[index]:Disconnect()
+		end)
+	end
+	table.clear(connections)
+	for _, clean in pairs(killerWatchers) do
+		pcall(clean)
+	end
+	for _, clean in pairs(survivorWatchers) do
+		pcall(clean)
+	end
+	table.clear(killerWatchers)
+	table.clear(survivorWatchers)
+	table.clear(projectiles)
+	if network and originalSetConnection and originalGet then
+		pcall(originalSetConnection, network, getConnectionName, "REMOTE_FUNCTION", originalGet)
+	end
+end)
+
+end
+
+-- Module: yukiLms.
+local function yukiLmsModule(...)
+local Host = ...
+
+-- Services.
+local httpService = game:GetService("HttpService")
+local workspaceService = game:GetService("Workspace")
+
+-- Constants.
+local FOLDER = "YukiSaken/LMS"
+local SAVE_FILE = "YukiSaken/LMSTracks.json"
+local BASE_URL = "https://raw.githubusercontent.com/zxcursedsocute/music/refs/heads/main/Music/"
+local DEFAULTS = {
+	{ name = "PLEAD (c00lkidd vs 007n7)", file = "PLEAD (c00lkidd vs 007n7).mp3", url = BASE_URL .. "PLEAD%20(c00lkidd%20vs%20007n7).mp3" },
+	{ name = "Destroy Die Of Death", file = "Destroy Die Of Death.mp3", url = BASE_URL .. "Destroy%20Die%20Of%20Death.mp3" },
+	{ name = "DEAD RINGER (Guest 666 vs Noob)", file = "DEAD RINGER (Guest 666 vs Noob).mp3", url = BASE_URL .. "DEAD%20RINGER%20(Guest%20666%20vs%20Noob).mp3" },
+	{ name = "You And I (John Doe Vs Jane Doe)", file = "You And I ( John Doe Vs Jane Doe).mp3", url = BASE_URL .. "You%20And%20I%20(%20John%20Doe%20Vs%20Jane%20Doe).mp3" },
+}
+local DOWNLOADER = "https://p.savenow.to/api/v2/download?format=mp3&url="
+local DOWNLOADER_HEADERS = {
+	referer = "https://en.loader.to/",
+	origin = "https://en.loader.to/",
+	["user-agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+}
+
+-- State.
+local Lms = {
+	enabled = false,
+	mode = DEFAULTS[1].name,
+	volume = 0.4,
+	user = {},
+	token = 0,
+	busy = {},
+	updating = false,
+	hooked = {},
+	themes = nil,
+}
+
+---Send a notification when the host supports it.
+local function notify(title, text)
+	pcall(Host.notify, title, text)
+end
+
+---Percent encode a url.
+---@param text string
+local function urlEncode(text)
+	return (text:gsub("([^%w%-%_%.%~])", function(char)
+		return string.format("%%%02X", string.byte(char))
+	end))
+end
+
+---Small stable hash used for downloaded file names.
+---@param text string
+local function simpleHash(text)
+	local value = 5381
+	for index = 1, #text do
+		value = ((value * 33) + string.byte(text, index)) % 2147483647
+	end
+	return string.format("%x", value)
+end
+
+---Cached files live in the executor workspace.
+local function ensureFolder()
+	pcall(function()
+		if not isfolder("YukiSaken") then
+			makefolder("YukiSaken")
+		end
+		if not isfolder(FOLDER) then
+			makefolder(FOLDER)
+		end
+	end)
+end
+
+---Load the tracks the user added earlier.
+local function loadUserTracks()
+	pcall(function()
+		if isfile(SAVE_FILE) then
+			local data = httpService:JSONDecode(readfile(SAVE_FILE))
+			if type(data) == "table" then
+				Lms.user = data
+			end
+		end
+	end)
+end
+
+local function saveUserTracks()
+	ensureFolder()
+	pcall(function()
+		writefile(SAVE_FILE, httpService:JSONEncode(Lms.user))
+	end)
+end
+
+---Look up a track by its display name.
+---@param name string
+local function getTrack(name)
+	for _, track in ipairs(DEFAULTS) do
+		if track.name == name then
+			return track
+		end
+	end
+	return Lms.user[name]
+end
+
+---Names shown in the dropdown.
+local function trackNames()
+	local names = {}
+	for _, track in ipairs(DEFAULTS) do
+		table.insert(names, track.name)
+	end
+	local extra = {}
+	for name in pairs(Lms.user) do
+		table.insert(extra, name)
+	end
+	table.sort(extra)
+	for _, name in ipairs(extra) do
+		table.insert(names, name)
+	end
+	return names
+end
+
+---Synchronous request through the custom request function.
+local function httpRequest(options)
+	local ok, response = pcall(request, options)
+	if ok and type(response) == "table" then
+		return response
+	end
+	return nil
+end
+
+local function extractYouTubeId(url)
+	return url:match("v=([%w%-_]+)") or url:match("youtu%.be/([%w%-_]+)") or url:match("shorts/([%w%-_]+)")
+end
+
+---Convert a streaming url to an mp3 through the downloader api.
+---@param url string
+---@param token number
+---@return string?, string?
+local function downloadFromService(url, token)
+	local started = httpRequest({ Url = DOWNLOADER .. urlEncode(url), Method = "GET", Headers = DOWNLOADER_HEADERS })
+	if not started or started.StatusCode ~= 200 then
+		return nil, nil
+	end
+	local okDecode, info = pcall(httpService.JSONDecode, httpService, started.Body)
+	if not okDecode or type(info) ~= "table" then
+		return nil, nil
+	end
+
+	local title = info.title or (info.info and info.info.title)
+	local progressUrl = info.progress_url
+	if not progressUrl then
+		return nil, title
+	end
+	if progressUrl:sub(1, 2) == "//" then
+		progressUrl = "https:" .. progressUrl
+	elseif progressUrl:sub(1, 1) == "/" then
+		progressUrl = "https://p.savenow.to" .. progressUrl
+	end
+
+	for _ = 1, 120 do
+		if token ~= Lms.token then
+			return nil, nil
+		end
+		local progress = httpRequest({ Url = progressUrl, Method = "GET", Headers = DOWNLOADER_HEADERS })
+		if progress and progress.StatusCode == 200 then
+			local okProgress, state = pcall(httpService.JSONDecode, httpService, progress.Body)
+			if okProgress and type(state) == "table" then
+				if state.title and state.title ~= "" then
+					title = state.title
+				end
+				if state.error or state.text == "Error" or state.text == "Failed" then
+					return nil, title
+				end
+				if state.download_url and state.download_url ~= "" then
+					local file = httpRequest({ Url = state.download_url, Method = "GET" })
+					if file and file.StatusCode == 200 then
+						return file.Body, title
+					end
+					return nil, title
+				end
+			end
+		end
+		task.wait(1.5)
+	end
+	return nil, title
+end
+
+---Make sure the track file exists locally, downloading it when needed.
+---@param file string
+---@param url string
+---@param token number
+---@return string?
+local function ensureFile(file, url, token)
+	ensureFolder()
+	local path = FOLDER .. "/" .. file
+	local ok, exists = pcall(function()
+		return isfile(path) and #readfile(path) > 100
+	end)
+	if ok and exists then
+		return path
+	end
+	if not url or url == "" then
+		return nil
+	end
+
+	while Lms.busy[path] do
+		if token ~= Lms.token then
+			return nil
+		end
+		task.wait(0.1)
+	end
+	Lms.busy[path] = true
+
+	local body
+	if url:find("youtube%.com") or url:find("youtu%.be") or url:find("soundcloud%.com") or url:find("spotify%.com") then
+		notify("LMS", "Downloading track, please wait...")
+		body = downloadFromService(url, token)
+	else
+		local response = httpRequest({ Url = url, Method = "GET" })
+		if response and response.StatusCode == 200 then
+			body = response.Body
+		end
+	end
+
+	Lms.busy[path] = nil
+	if body and #body > 100 then
+		pcall(writefile, path, body)
+		return path
+	end
+	return nil
+end
+
+---The sound the game plays during Last Man Standing.
+local function getSound()
+	local themes = Lms.themes
+	return themes and themes:FindFirstChild("LastSurvivor")
+end
+
+---Write the volume without triggering our own hook.
+local function setVolume(sound, value)
+	Lms.updating = true
+	sound.Volume = value
+	Lms.updating = false
+end
+
+---Put the original sound back.
+local function restore(sound)
+	if not sound or not sound:GetAttribute("YukiCustom") then
+		return
+	end
+	local original = sound:GetAttribute("YukiOriginalId")
+	local wasPlaying = sound.Playing
+	if original then
+		sound.SoundId = original
+	end
+	sound:SetAttribute("YukiCustom", false)
+	local gameVolume = sound:GetAttribute("YukiGameVolume") or 0
+	setVolume(sound, gameVolume > 0 and (sound:GetAttribute("YukiOriginalVolume") or 1) or 0)
+	if wasPlaying then
+		sound:Play()
+	end
+end
+
+---Swap the sound to the selected track.
+local function applySound(force)
+	local sound = getSound()
+	if not sound or not sound:IsA("Sound") then
+		return
+	end
+
+	if not sound:GetAttribute("YukiOriginalId") then
+		local id = sound.SoundId
+		if id ~= "" and not id:find("rbxasset://", 1, true) then
+			sound:SetAttribute("YukiOriginalId", id)
+			sound:SetAttribute("YukiOriginalVolume", sound.Volume)
+			sound:SetAttribute("YukiGameVolume", sound.Volume)
+		end
+	end
+	if not sound:GetAttribute("YukiOriginalId") then
+		return
+	end
+
+	if not Lms.enabled then
+		restore(sound)
+		return
+	end
+
+	local track = getTrack(Lms.mode)
+	if not track then
+		return
+	end
+
+	Lms.token = Lms.token + 1
+	local token = Lms.token
+	task.spawn(function()
+		local path = ensureFile(track.file or track.File, track.url or track.Url, token)
+		if token ~= Lms.token or not Lms.enabled then
+			return
+		end
+		if not path then
+			notify("LMS", "Could not load the track.")
+			return
+		end
+		local okAsset, asset = pcall(function()
+			return (getcustomasset or getsynasset)(path)
+		end)
+		if not okAsset or not asset then
+			return
+		end
+
+		if sound.SoundId ~= asset or force then
+			local wasPlaying = sound.Playing
+			sound.SoundId = asset
+			sound:SetAttribute("YukiCustom", true)
+			sound:SetAttribute("YukiAsset", asset)
+			sound.TimePosition = 0
+			if wasPlaying then
+				sound:Play()
+			end
+		end
+		local gameVolume = sound:GetAttribute("YukiGameVolume") or 0
+		setVolume(sound, gameVolume > 0 and Lms.volume or 0)
+	end)
+end
+
+---Hook the sound once so game changes keep our track.
+local function hookSound(sound)
+	if Lms.hooked[sound] then
+		return
+	end
+	Lms.hooked[sound] = true
+
+	table.insert(Host.cleanup, sound:GetPropertyChangedSignal("Volume"):Connect(function()
+		if Lms.updating then
+			return
+		end
+		sound:SetAttribute("YukiGameVolume", sound.Volume)
+		if sound:GetAttribute("YukiCustom") and sound.Volume > 0 then
+			setVolume(sound, Lms.volume)
+		end
+	end))
+	table.insert(Host.cleanup, sound:GetPropertyChangedSignal("SoundId"):Connect(function()
+		if Lms.enabled and sound:GetAttribute("YukiCustom") and sound.SoundId ~= sound:GetAttribute("YukiAsset") then
+			applySound(true)
+		end
+	end))
+end
+
+---Watch for the Last Man Standing sound.
+local function watchThemes()
+	local themes = workspaceService:WaitForChild("Themes", 60)
+	if not themes or Host.unloaded then
+		return
+	end
+	Lms.themes = themes
+
+	local function check(child)
+		if child.Name == "LastSurvivor" and child:IsA("Sound") then
+			hookSound(child)
+			task.wait(0.1)
+			if Lms.enabled then
+				applySound(false)
+			end
+		end
+	end
+	for _, child in ipairs(themes:GetChildren()) do
+		check(child)
+	end
+	table.insert(Host.cleanup, themes.ChildAdded:Connect(check))
+end
+
+---Add a track from a file name or url.
+---@param text string
+local function addTrack(text, dropdown)
+	text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then
+		return
+	end
+	if (text:find("youtube%.com") or text:find("youtu%.be") or text:find("soundcloud%.com") or text:find("spotify%.com")) and not text:find("^https?://") then
+		text = "https://" .. text
+	end
+
+	local isUrl = text:find("^https?://") ~= nil
+	local file = ""
+	local url = ""
+	if isUrl then
+		url = text
+		if text:find("youtube%.com") or text:find("youtu%.be") then
+			file = "yt_" .. (extractYouTubeId(text) or simpleHash(text)) .. ".mp3"
+		elseif text:find("soundcloud%.com") then
+			file = "sc_" .. simpleHash(text) .. ".mp3"
+		elseif text:find("spotify%.com") then
+			file = "sp_" .. simpleHash(text) .. ".mp3"
+		else
+			file = "custom_" .. simpleHash(text) .. ".mp3"
+		end
+	else
+		file = text
+		if not (file:lower():match("%.mp3$") or file:lower():match("%.ogg$")) then
+			file = file .. ".mp3"
+		end
+	end
+
+	Lms.token = Lms.token + 1
+	local token = Lms.token
+	task.spawn(function()
+		local path = ensureFile(file, url, token)
+		if token ~= Lms.token then
+			return
+		end
+		if not path then
+			notify("LMS", isUrl and "Failed to download the audio." or ("File not found: " .. file))
+			return
+		end
+
+		local name = isUrl and (file:gsub("%.mp3$", "")) or (file:gsub("%.mp3$", ""):gsub("%.ogg$", ""))
+		Lms.user[name] = { File = file, Url = url }
+		saveUserTracks()
+		Lms.mode = name
+		dropdown:SetValues(trackNames())
+		dropdown:SetValue(name)
+		notify("LMS", "Added track: " .. name)
+		applySound(true)
+	end)
+end
+
+-- Setup.
+loadUserTracks()
+task.spawn(watchThemes)
+
+-- Interface.
+do
+	local tab = Host.Tabs.LMS
+	local box = tab:AddLeftGroupbox("Song Replacement", "music")
+	local trackBox = tab:AddRightGroupbox("Tracks", "list")
+
+	box:AddToggle("LmsEnabled", {
+		Text = "Replace LMS Song",
+		Tooltip = "Plays your selected track during Last Man Standing.",
+		Default = false,
+		Callback = function(value)
+			Lms.enabled = value == true
+			applySound(true)
+		end,
+	})
+
+	local dropdown = box:AddDropdown("LmsTrack", {
+		Text = "LMS Track",
+		Values = trackNames(),
+		Default = Lms.mode,
+		Multi = false,
+		Callback = function(value)
+			if not getTrack(value) then
+				return
+			end
+			Lms.mode = value
+			if Lms.enabled then
+				applySound(true)
+			end
+		end,
+	})
+
+	box:AddSlider("LmsVolume", {
+		Text = "Custom Volume",
+		Min = 0,
+		Max = 1,
+		Default = Lms.volume,
+		Rounding = 2,
+		Callback = function(value)
+			Lms.volume = value
+			local sound = getSound()
+			if sound and sound:GetAttribute("YukiCustom") and (sound:GetAttribute("YukiGameVolume") or 0) > 0 then
+				setVolume(sound, value)
+			end
+		end,
+	})
+
+	trackBox:AddInput("LmsTrackInput", { Text = "File Name or URL", Placeholder = "mp3 name, direct link, YouTube, SoundCloud..." })
+	trackBox:AddButton({
+		Text = "Download / Add Track",
+		Func = function()
+			addTrack(Host.Lib.Options.LmsTrackInput.Value, dropdown)
+		end,
+	})
+	trackBox:AddButton({
+		Text = "Delete Selected Track",
+		Func = function()
+			local name = Lms.mode
+			local track = Lms.user[name]
+			if not track then
+				notify("LMS", "Default tracks cannot be deleted.")
+				return
+			end
+			pcall(function()
+				local path = FOLDER .. "/" .. track.File
+				if isfile(path) then
+					delfile(path)
+				end
+			end)
+			Lms.user[name] = nil
+			saveUserTracks()
+			Lms.mode = DEFAULTS[1].name
+			dropdown:SetValues(trackNames())
+			dropdown:SetValue(Lms.mode)
+			notify("LMS", "Deleted: " .. name)
+			if Lms.enabled then
+				applySound(true)
+			end
+		end,
+	})
+end
+
+-- Cleanup.
+table.insert(Host.cleanup, function()
+	Lms.enabled = false
+	Lms.token = Lms.token + 1
+	pcall(function()
+		restore(getSound())
+	end)
+end)
+
+end
+
 -- Load the feature modules.
 runModule("VexSaken", vexModule)
 runModule("Core A", coreAModule)
@@ -28122,6 +29729,8 @@ runModule("Yuki Anti Block", yukiAbModule)
 runModule("Yuki Ghosts and Phase", yukiGvModule)
 runModule("Yuki Spectator and Sprint", yukiSrcModule)
 runModule("Yuki Shaders", yukiShaderModule)
+runModule("Yuki Auto Spawn Protect", yukiAspModule)
+runModule("Yuki LMS Music", yukiLmsModule)
 
 -- Menu keybind, themes and configs.
 do
