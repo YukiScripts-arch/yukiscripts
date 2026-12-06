@@ -29195,6 +29195,7 @@ local Host = ...
 -- Services.
 local httpService = game:GetService("HttpService")
 local workspaceService = game:GetService("Workspace")
+local runService = game:GetService("RunService")
 
 -- Constants.
 local FOLDER = "YukiSaken/LMS"
@@ -29432,6 +29433,34 @@ local function setVolume(sound, value)
 	Lms.updating = false
 end
 
+---Volume that follows the game fades but never goes above our level.
+local function desiredVolume(sound)
+	local gameVolume = sound:GetAttribute("YukiGameVolume") or 0
+	local original = sound:GetAttribute("YukiOriginalVolume") or 1
+	if gameVolume <= 0 then
+		return 0
+	end
+	local ratio = original > 0 and math.clamp(gameVolume / original, 0, 1) or 1
+	return Lms.volume * ratio
+end
+
+---Soft limiter so loud tracks do not clip the mix.
+local function ensureLimiter(sound)
+	if sound:FindFirstChild("YukiLimiter") then
+		return
+	end
+	pcall(function()
+		local limiter = Instance.new("CompressorSoundEffect")
+		limiter.Name = "YukiLimiter"
+		limiter.Threshold = -12
+		limiter.Ratio = 8
+		limiter.Attack = 0.005
+		limiter.Release = 0.1
+		limiter.GainMakeup = 0
+		limiter.Parent = sound
+	end)
+end
+
 ---Put the original sound back.
 local function restore(sound)
 	if not sound or not sound:GetAttribute("YukiCustom") then
@@ -29445,6 +29474,10 @@ local function restore(sound)
 	sound:SetAttribute("YukiCustom", false)
 	local gameVolume = sound:GetAttribute("YukiGameVolume") or 0
 	setVolume(sound, gameVolume > 0 and (sound:GetAttribute("YukiOriginalVolume") or 1) or 0)
+	local limiter = sound:FindFirstChild("YukiLimiter")
+	if limiter then
+		limiter:Destroy()
+	end
 	if wasPlaying then
 		sound:Play()
 	end
@@ -29507,8 +29540,8 @@ local function applySound(force)
 				sound:Play()
 			end
 		end
-		local gameVolume = sound:GetAttribute("YukiGameVolume") or 0
-		setVolume(sound, gameVolume > 0 and Lms.volume or 0)
+		ensureLimiter(sound)
+		setVolume(sound, desiredVolume(sound))
 	end)
 end
 
@@ -29524,8 +29557,17 @@ local function hookSound(sound)
 			return
 		end
 		sound:SetAttribute("YukiGameVolume", sound.Volume)
-		if sound:GetAttribute("YukiCustom") and sound.Volume > 0 then
-			setVolume(sound, Lms.volume)
+		if sound:GetAttribute("YukiCustom") then
+			setVolume(sound, desiredVolume(sound))
+		end
+	end))
+	-- The change signal is deferred, so a frame guard stops loud game volumes from leaking through.
+	table.insert(Host.cleanup, runService.Heartbeat:Connect(function()
+		if Lms.enabled and sound.Parent and sound:GetAttribute("YukiCustom") then
+			local wanted = desiredVolume(sound)
+			if math.abs(sound.Volume - wanted) > 0.001 then
+				setVolume(sound, wanted)
+			end
 		end
 	end))
 	table.insert(Host.cleanup, sound:GetPropertyChangedSignal("SoundId"):Connect(function()
@@ -29658,8 +29700,8 @@ do
 		Callback = function(value)
 			Lms.volume = value
 			local sound = getSound()
-			if sound and sound:GetAttribute("YukiCustom") and (sound:GetAttribute("YukiGameVolume") or 0) > 0 then
-				setVolume(sound, value)
+			if sound and sound:GetAttribute("YukiCustom") then
+				setVolume(sound, desiredVolume(sound))
 			end
 		end,
 	})
