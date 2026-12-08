@@ -2370,7 +2370,7 @@ local killerTab = Host.Tabs.Killer
 local staminaTab = Host.Tabs.Player
 
 
-local autoBlock = v2.get("guestAutoBlockAudioOn", true)
+local autoBlock = false
 local autoPunch = v2.get("guestAutoPunchOn", false)
 local v8 = v2.get("guestVerifyFacingCheckOn", true)
 local default = v2.get("guestShowVisionRange", false)
@@ -2567,6 +2567,8 @@ end
 
 local hdtKeo = v2.get("guestHDTKeoThan", false)
 local hdtSpeed = v2.get("guestHDTSpeed", 12)
+local hdtMode = v2.get("guestHDTMode", "Pull")
+local hdtCurve = v2.get("guestHDTCurve", 1)
 local HDT_InProgress = false
 local hdtCdPer = setmetatable({}, { __mode = "k" })
 autoCharge = v2.get("guestAutoChargeOn", false)
@@ -2631,6 +2633,33 @@ do
       if not t2 then HDT_InProgress = false return end
       local off = t2.Position - hrp.Position
       local hz = Vector3.new(off.X, 0, off.Z)
+      if hdtMode == "Legit" then
+        -- Legit: curve around the killer like holding W + D, ending in front of its face.
+        local spd = math.clamp(hdtSpeed, 5, 20)
+        local rel = Vector3.new(-off.X, 0, -off.Z)
+        local radius = rel.Magnitude
+        if radius <= 2.2 then
+          HDT_InProgress = false
+          return
+        end
+        local radial = rel / radius
+        local look = Vector3.new(t2.CFrame.LookVector.X, 0, t2.CFrame.LookVector.Z)
+        look = look.Magnitude > 0.01 and look.Unit or radial
+        local diff = math.atan2(look.X, look.Z) - math.atan2(radial.X, radial.Z)
+        diff = math.atan2(math.sin(diff), math.cos(diff))
+        local side = diff >= 0 and 1 or -1
+        local tangent = Vector3.new(radial.Z, 0, -radial.X) * side
+        local sideWeight = math.clamp(math.abs(diff) / 0.6, 0, 1) * math.clamp(tonumber(hdtCurve) or 1, 0.2, 2.5)
+        local dir = (-radial + tangent * sideWeight)
+        if dir.Magnitude > 0.01 then
+          dir = dir.Unit
+          bv.Velocity = Vector3.new(dir.X * spd, 0, dir.Z * spd)
+          local face = CFrame.lookAt(hrp.Position, Vector3.new(t2.Position.X, hrp.Position.Y, t2.Position.Z))
+          hrp.CFrame = hrp.CFrame:Lerp(face, 0.22)
+        end
+        if radius <= 3.2 and math.abs(diff) < 0.35 then HDT_InProgress = false end
+        return
+      end
       if hz.Magnitude > 0.01 then
         local dir = hz.Unit
         local spd = math.clamp(hdtSpeed, 5, 20)
@@ -3641,11 +3670,15 @@ local function f17(p10)
     return
   end
   local function tryFallbackCharge(kModel)
-    if autoCharge and chargeReady() then
+    if autoBlock and autoCharge and chargeReady() then
       fireCharge(kModel)
     end
   end
   local function commitBlockAt(kModel, myHrp)
+    -- The toggle can be turned off while a delayed block is still pending.
+    if not autoBlock or not __PLUS_GEN_ALIVE or _G.__CS_KILLED then
+      return
+    end
     local v89 = f14(kModel)
     if not v89 then
       if v2.get("a720Telemetry", false) and _G.__CS_BLK_LOG then
@@ -4627,6 +4660,94 @@ local function a742oCollectAnimIds(kname, skin)
 	end
 	return out
 end
+-- Auto discovery: after a game update new attack sounds and animations are found by config key names.
+local A742V_STRONG = { "slash", "swing", "stab", "attack", "bite", "smash", "chomp", "punch", "strike", "claw", "m1", "lunge" }
+local A742V_SKIP = { "block", "stun", "idle", "walk", "run", "death", "hurt", "taunt", "footstep", "spawn", "intro", "chase", "music", "ambient", "skill", "ability", "charge", "emote", "jump", "land", "vault", "hook", "heal", "gen" }
+local a742vSeen = {}
+
+local function a742vKeyMatches(key)
+  local lower = tostring(key):lower()
+  for _, word in ipairs(A742V_SKIP) do
+    if lower:find(word, 1, true) then return false end
+  end
+  for _, word in ipairs(A742V_STRONG) do
+    if lower:find(word, 1, true) then return true end
+  end
+  return false
+end
+
+local function a742vWalk(value, matched, out, depth)
+  if depth > 4 or value == nil then return end
+  local kind = typeof(value)
+  if kind == "string" or kind == "number" then
+    if matched then
+      local id = tostring(value):match("%d+")
+      if id and #id >= 6 then out[id] = true end
+    end
+  elseif kind == "Instance" then
+    if matched and value:IsA("Sound") then
+      local id = tostring(value.SoundId):match("%d+")
+      if id and #id >= 6 then out[id] = true end
+    end
+  elseif kind == "table" then
+    for key, sub in pairs(value) do
+      a742vWalk(sub, matched or a742vKeyMatches(key), out, depth + 1)
+    end
+  end
+end
+
+local function a742vConfigIds(configModule, soundsOut, animsOut)
+  if not configModule then return end
+  local ok, tab = pcall(function() return require(configModule) end)
+  if not ok or type(tab) ~= "table" then return end
+  if type(tab.Sounds) == "table" then a742vWalk(tab.Sounds, false, soundsOut, 0) end
+  if type(tab.Animations) == "table" then a742vWalk(tab.Animations, false, animsOut, 0) end
+end
+
+function a742vDiscover(killersFolder, soundMap, animMap)
+  local assets = replicatedStorage:FindFirstChild("Assets")
+  local killerAssets = assets and assets:FindFirstChild("Killers")
+  if not killerAssets then return end
+  local addedSounds, addedAnims = 0, 0
+  for _, model in ipairs(killersFolder:GetChildren()) do
+    local base = model.Name:gsub("^[!#]", "")
+    local dir = killerAssets:FindFirstChild(model.Name) or killerAssets:FindFirstChild(base)
+    local sounds, anims = {}, {}
+    local configModule = dir and dir:FindFirstChild("Config")
+    setthreadidentity(2)
+    a742vConfigIds(configModule, sounds, anims)
+    local skin = model:GetAttribute("SkinName")
+    if skin and skin ~= "" then
+      local skins = assets:FindFirstChild("Skins")
+      local skinKillers = skins and skins:FindFirstChild("Killers")
+      local skinBase = skinKillers and skinKillers:FindFirstChild(base)
+      local skinDir = skinBase and skinBase:FindFirstChild(skin)
+      a742vConfigIds(skinDir and skinDir:FindFirstChild("Config"), sounds, anims)
+    end
+    pcall(setthreadidentity, 8)
+    for id in pairs(sounds) do
+      if not soundMap[id] then
+        soundMap[id] = model.Name
+        addedSounds = addedSounds + 1
+      end
+    end
+    for id in pairs(anims) do
+      if not animMap[id] then
+        animMap[id] = model.Name
+        addedAnims = addedAnims + 1
+      end
+    end
+  end
+
+  local version = tostring(game.PlaceVersion)
+  if addedSounds + addedAnims > 0 and not a742vSeen[version] then
+    a742vSeen[version] = true
+    pcall(function()
+      Host.notify("Autoblock", string.format("Auto scan found %d new sounds and %d animations (game v%s).", addedSounds, addedAnims, version))
+    end)
+  end
+end
+
 local function a655ScanRound()
   local newMap = {}
   A655_SKINS = {}
@@ -4670,6 +4791,9 @@ local function a655ScanRound()
       if v2.get("a720Telemetry", false) and #idsA > 0 then Host.mute("[CS] anim-scan: " .. m.Name .. " m1-anims=" .. #idsA) end
     end
   end
+  A742o_ANIM = animMap
+  pcall(a742vDiscover, kf, newMap, animMap)
+  A655_SWING = newMap
   A742o_ANIM = animMap
 end
 local function a655ResolveKiller(inst)
@@ -5468,6 +5592,142 @@ do
     local flatSpdNow = math.sqrt(velAX * velAX + velAZ * velAZ)
     return boxCF, boxSize, dist, curDotNow, flatSpdNow, extraZ, extraX
   end
+
+  -- Attack Visualizer: outlined part the size of the killer hitbox, green while it attacks.
+  local VIS_GREEN_MS = {
+    slasher = 200, c00lkidd = 100, johndoe = 350, ["1x1x1x1"] = 400, noli = 350, sixer = 300, nosferatu = 300, azure = 220,
+  }
+  local function legitWindow()
+    return 0.55
+  end
+  local LegitBlock = { on = false, parts = {}, conn = nil, attackUntil = {}, wasHit = setmetatable({}, { __mode = "k" }), wasFresh = setmetatable({}, { __mode = "k" }), wasAnim = setmetatable({}, { __mode = "k" }), wasAnimFresh = setmetatable({}, { __mode = "k" }), nextPoll = 0 }
+
+  local function legitPoll(killer, nowT)
+    local hit, fresh, animSeen, animFresh = false, false, false, false
+    for _, inst in ipairs(killer:GetDescendants()) do
+      if inst:IsA("Sound") and inst.IsPlaying then
+        local id = tostring(inst.SoundId):match("%d+")
+        if id and A655_SWING and A655_SWING[id] then
+          hit = true
+          if inst.TimePosition < 0.15 then fresh = true end
+        end
+      elseif inst:IsA("Animator") and A742o_ANIM then
+        for _, track in ipairs(inst:GetPlayingAnimationTracks()) do
+          local id = tostring(track.Animation and track.Animation.AnimationId or ""):match("%d+")
+          if id and A742o_ANIM[id] then
+            animSeen = true
+            if track.TimePosition < 0.1 then animFresh = true end
+          end
+        end
+      end
+    end
+    -- Green starts with the swing animation (or its sound) and lasts 0.55 s, like the original visualizer.
+    local started = (animSeen and not LegitBlock.wasAnim[killer]) or (animFresh and not LegitBlock.wasAnimFresh[killer])
+    if not animSeen and not started then
+      started = (hit and not LegitBlock.wasHit[killer]) or (fresh and not LegitBlock.wasFresh[killer])
+    end
+    if started then
+      LegitBlock.attackUntil[killer] = nowT + legitWindow()
+    end
+    LegitBlock.wasAnim[killer] = animSeen
+    LegitBlock.wasAnimFresh[killer] = animFresh
+    LegitBlock.wasHit[killer] = hit
+    LegitBlock.wasFresh[killer] = fresh
+  end
+
+  local function legitClear()
+    for killer, part in pairs(LegitBlock.parts) do
+      pcall(function() part:Destroy() end)
+      LegitBlock.parts[killer] = nil
+    end
+    table.clear(LegitBlock.attackUntil)
+  end
+
+  local function legitStep()
+    local pf = workspaceService:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if not kf then
+      legitClear()
+      return
+    end
+    local nowT = os.clock()
+    local doPoll = true
+    -- The attack id maps only fill while Auto Block is on, so scan here whenever the killers change.
+    local names = {}
+    for _, killer in ipairs(kf:GetChildren()) do
+      table.insert(names, killer.Name .. tostring(killer:GetAttribute("SkinName")))
+    end
+    table.sort(names)
+    local signature = table.concat(names, "|")
+    if signature ~= LegitBlock.signature then
+      LegitBlock.signature = signature
+      pcall(a655ScanRound)
+    end
+    for killer, part in pairs(LegitBlock.parts) do
+      if not killer.Parent then
+        pcall(function() part:Destroy() end)
+        LegitBlock.parts[killer] = nil
+      end
+    end
+    for _, killer in ipairs(kf:GetChildren()) do
+      local root = killer:FindFirstChild("HumanoidRootPart")
+      if root then
+        if doPoll then pcall(legitPoll, killer, nowT) end
+        local part = LegitBlock.parts[killer]
+        if part and not part.Parent then
+          LegitBlock.parts[killer] = nil
+          part = nil
+        end
+        if not part then
+          part = Instance.new("Part")
+          part.Name = "VisIndicatorHitbox"
+          part.CanCollide = false
+          part.CanQuery = false
+          part.CanTouch = false
+          part.Massless = true
+          part.Anchored = true
+          part.CastShadow = false
+          part.Transparency = 1
+          local outline = Instance.new("SelectionBox")
+          outline.Name = "VisHighlight"
+          outline.Adornee = part
+          outline.LineThickness = 0.06
+          outline.Transparency = 0
+          outline.SurfaceTransparency = 1
+          outline.Parent = part
+          part.Parent = workspaceService
+          LegitBlock.parts[killer] = part
+        end
+        pcall(function()
+          local size, zoff = resolveKillerBoxSpec(killer)
+          part.Size = size
+          local look = root.CFrame.LookVector
+          local offset = (zoff or 0) + size.Z / 2
+          part.CFrame = CFrame.lookAt(root.Position + look * offset, root.Position + look * (offset + 1))
+          local attacking = (LegitBlock.attackUntil[killer] or 0) > nowT
+          local color = attacking and Color3.fromRGB(0, 255, 0) or Color3.fromRGB(255, 0, 0)
+          part.VisHighlight.Color3 = color
+        end)
+      end
+    end
+  end
+
+  function a742vLegitSet(on)
+    LegitBlock.on = on and true or false
+    if LegitBlock.conn then
+      LegitBlock.conn:Disconnect()
+      LegitBlock.conn = nil
+    end
+    legitClear()
+    if LegitBlock.on then
+      LegitBlock.conn = runService.Heartbeat:Connect(function()
+        pcall(legitStep)
+      end)
+    end
+  end
+  table.insert(Host.cleanup, function()
+    a742vLegitSet(false)
+  end)
 
   local function a742pEvalBoxNow(kb, bb, nowT, renderWire)
     local h9 = kb and kb:FindFirstChild("HumanoidRootPart")
@@ -14710,6 +14970,15 @@ do
   end
   CFG_UI["ABBlockMode"]:OnChanged(syncModeLabel)
   syncModeLabel()
+  CFG_UI["ABAttackVis"] = hbPrevSection:AddToggle("ABAttackVis", {
+    Text = "Enable Attack Visualizer",
+    Tooltip = "Outlines the killer hitbox. Red idle, green for 0.55 s when the killer attacks.",
+    Default = false,
+    Callback = function(v)
+      if uiBoot then return end
+      if a742vLegitSet then pcall(a742vLegitSet, v) end
+    end,
+  })
   CFG_UI["ABHbPreview"] = hbPrevSection:AddToggle("ABHbPreview", {
     Text = "3D Hitbox Preview",
     Default = a742pPreviewOn,
@@ -14851,6 +15120,22 @@ do
     Text = "Body Pull (HDT)",
     Default = hdtKeo,
     Callback = function(v) if uiBoot then return end hdtKeo = v v2.set("guestHDTKeoThan", v) syncSurvivorCombatHooks() end,
+  }) end)
+  pcall(function() CFG_UI["HDTMode"] = hdtKeoSection:AddDropdown("HDTMode", {
+    Text = "HDT Mode",
+    Values = { "Pull", "Legit" },
+    Default = hdtMode,
+    Multi = false,
+    Tooltip = "Pull goes straight at the killer. Legit curves around like holding W + D and ends in front of its face.",
+    Callback = function(v) if uiBoot then return end hdtMode = v v2.set("guestHDTMode", v) end,
+  }) end)
+  pcall(function() CFG_UI["HDTCurve"] = hdtKeoSection:AddSlider("HDTCurve", {
+    Text = "Legit Curve",
+    Min = 0.2,
+    Max = 2.5,
+    Default = hdtCurve,
+    Rounding = 1,
+    Callback = function(v) if uiBoot then return end hdtCurve = v v2.set("guestHDTCurve", v) end,
   }) end)
   pcall(function() CFG_UI["HDTSpd"] = hdtKeoSection:AddSlider("HDTSpd", {
     Text = "HDT Speed",
@@ -25661,6 +25946,69 @@ table.insert(Host.cleanup, function()
 		end)
 	end
 end)
+
+-- Jerk animation.
+do
+	local JERK_ANIM = "rbxassetid://72042024"
+	local Jerk = { on = false, track = nil }
+
+	local function stopJerk()
+		if Jerk.track then
+			pcall(function()
+				Jerk.track:Stop()
+				Jerk.track:Destroy()
+			end)
+			Jerk.track = nil
+		end
+	end
+
+	local function playJerk()
+		stopJerk()
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+		if not animator then
+			return
+		end
+		local animation = Instance.new("Animation")
+		animation.AnimationId = JERK_ANIM
+		local ok, track = pcall(function()
+			return animator:LoadAnimation(animation)
+		end)
+		if ok and track then
+			track.Looped = true
+			track.Priority = Enum.AnimationPriority.Action
+			track:Play()
+			Jerk.track = track
+		end
+	end
+
+	local box = Host.Tabs.General:AddLeftGroupbox("Jerk", "activity")
+	local toggle = box:AddToggle("JerkToggle", {
+		Text = "Jerk",
+		Default = false,
+		Callback = function(value)
+			Jerk.on = value == true
+			if Jerk.on then
+				playJerk()
+			else
+				stopJerk()
+			end
+		end,
+	})
+	toggle:AddKeyPicker("JerkKey", { Default = "J", Mode = "Toggle", Text = "Jerk", SyncToggleState = true })
+
+	table.insert(Host.cleanup, localPlayer.CharacterAdded:Connect(function()
+		Jerk.track = nil
+		if Jerk.on then
+			task.wait(1)
+			if Jerk.on and not Host.unloaded then
+				playJerk()
+			end
+		end
+	end))
+	table.insert(Host.cleanup, stopJerk)
+end
 
 end
 
