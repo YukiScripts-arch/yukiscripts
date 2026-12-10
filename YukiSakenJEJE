@@ -7,7 +7,6 @@ local playersService = game:GetService("Players")
 local runService = game:GetService("RunService")
 
 -- Constants.
-local OBSIDIAN_REPO = "https://raw.githubusercontent.com/deividcomsono/Obsidian/3674d51ec8ca046a3b21b2bb17317eee12ecac89/"
 local CONFIG_FOLDER = "YukiSaken"
 local MENU_KEY = Enum.KeyCode.K
 
@@ -53,46 +52,1034 @@ local function httpGet(url)
 	return nil
 end
 
----Load a remote Lua chunk.
----@param path string
----@return any
-local function loadRemote(path)
-	local body = httpGet(OBSIDIAN_REPO .. path)
-	if not body then
-		return nil
-	end
+local userInputService = game:GetService("UserInputService")
+local httpService = game:GetService("HttpService")
 
-	local chunk = loadstring(body)
-	if not chunk then
-		return nil
-	end
+-- WindUI adapter: builds the menu with the AddToggle / AddSlider style helpers the modules use.
+local WIND_URLS = {
+	"https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+	"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+}
+local WIND_THEMES = {
+	Ocean = {
+		Name = "Ocean",
+		Accent = Color3.fromRGB(59, 130, 246),
+		Dialog = Color3.fromRGB(13, 19, 33),
+		Outline = Color3.fromRGB(59, 130, 246),
+		Text = Color3.fromRGB(226, 236, 255),
+		Placeholder = Color3.fromRGB(116, 138, 178),
+		Background = Color3.fromRGB(9, 14, 26),
+		Button = Color3.fromRGB(28, 56, 108),
+		Icon = Color3.fromRGB(96, 165, 250),
+	},
+	Midnight = {
+		Name = "Midnight",
+		Accent = Color3.fromRGB(99, 102, 241),
+		Dialog = Color3.fromRGB(12, 12, 28),
+		Outline = Color3.fromRGB(99, 102, 241),
+		Text = Color3.fromRGB(230, 232, 255),
+		Placeholder = Color3.fromRGB(120, 124, 170),
+		Background = Color3.fromRGB(7, 7, 20),
+		Button = Color3.fromRGB(40, 42, 100),
+		Icon = Color3.fromRGB(129, 140, 248),
+	},
+	Cyan = {
+		Name = "Cyan",
+		Accent = Color3.fromRGB(34, 211, 238),
+		Dialog = Color3.fromRGB(8, 22, 30),
+		Outline = Color3.fromRGB(34, 211, 238),
+		Text = Color3.fromRGB(220, 250, 255),
+		Placeholder = Color3.fromRGB(100, 150, 165),
+		Background = Color3.fromRGB(5, 14, 20),
+		Button = Color3.fromRGB(14, 78, 96),
+		Icon = Color3.fromRGB(103, 232, 249),
+	},
+}
 
-	local ok, result = pcall(chunk)
-	return ok and result or nil
+local windFrameCache = setmetatable({}, { __mode = "k" })
+local windSectionCount = 0
+
+---Find the WindUI screen gui.
+local function windRoot()
+	local candidates = {}
+	pcall(function()
+		if gethui then
+			table.insert(candidates, gethui())
+		end
+	end)
+	table.insert(candidates, game:GetService("CoreGui"))
+	table.insert(candidates, localPlayer:FindFirstChild("PlayerGui"))
+	for _, parent in ipairs(candidates) do
+		local ok, gui = pcall(function()
+			return parent:FindFirstChild("WindUI")
+		end)
+		if ok and gui then
+			return gui
+		end
+	end
+	return nil
 end
 
-local Library = loadRemote("Library.lua")
-if type(Library) ~= "table" then
-	return warn("[YukiSaken] Obsidian UI failed to load.")
-end
-
-local ThemeManager = loadRemote("addons/ThemeManager.lua")
-local SaveManager = loadRemote("addons/SaveManager.lua")
-
--- Accept the Content / Duration notification shape used by the feature modules.
-do
-	local originalNotify = Library.Notify
-	Library.Notify = function(self, options, extra)
-		if type(options) == "table" then
-			if options.Description == nil and options.Content ~= nil then
-				options.Description = tostring(options.Content)
+---Find the frame that holds a section by its title.
+local function windFindFrame(title)
+	local root = windRoot()
+	if not root then
+		return nil
+	end
+	for _, object in ipairs(root:GetDescendants()) do
+		if object:IsA("TextLabel") and object.Text == title then
+			local current = object
+			while current.Parent and not current.Parent:IsA("ScrollingFrame") do
+				current = current.Parent
 			end
-			if options.Time == nil and options.Duration ~= nil then
-				options.Time = tonumber(options.Duration) or 3
+			if current ~= object and current.Parent and current:IsA("GuiObject") then
+				return current
 			end
 		end
-		return originalNotify(self, options, extra)
 	end
+	return nil
+end
+
+local function windKeyName(value)
+	if typeof(value) == "EnumItem" then
+		return value.Name
+	end
+	if value == nil then
+		return "None"
+	end
+	return tostring(value)
+end
+
+local function windRound(value, rounding)
+	rounding = math.clamp(tonumber(rounding) or 0, 0, 6)
+	return tonumber(string.format("%." .. rounding .. "f", value)) or value
+end
+
+---Build the WindUI backed library and window. Returns nil when WindUI is unavailable.
+local function buildWindUI(menuKey)
+	local WindUI
+	for _, url in ipairs(WIND_URLS) do
+		local body = httpGet(url)
+		local chunk = body and loadstring(body)
+		if chunk then
+			local ok, lib = pcall(chunk)
+			if ok and type(lib) == "table" then
+				WindUI = lib
+				break
+			end
+		end
+	end
+	if not WindUI then
+		return nil
+	end
+
+	for _, theme in pairs(WIND_THEMES) do
+		pcall(function()
+			WindUI:AddTheme(theme)
+		end)
+	end
+
+	local okWindow, window = pcall(function()
+		return WindUI:CreateWindow({
+			Title = "YukiSaken",
+			Icon = "snowflake",
+			Author = "Forsaken",
+			Folder = "YukiSaken",
+			Size = UDim2.fromOffset(640, 500),
+			Transparent = true,
+			Theme = "Ocean",
+			SideBarWidth = 190,
+			HasOutline = true,
+			Resizable = true,
+		})
+	end)
+	if not okWindow or not window then
+		return nil
+	end
+	pcall(function() WindUI:SetTheme("Ocean") end)
+	pcall(function() window:SetToggleKey(menuKey) end)
+	pcall(function()
+		window:EditOpenButton({
+			Title = "YukiSaken",
+			Icon = "snowflake",
+			CornerRadius = UDim.new(0, 16),
+			StrokeThickness = 2,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(59, 130, 246)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 211, 238)),
+			}),
+			Draggable = true,
+		})
+	end)
+	pcall(function() window:Tag({ Title = "Forsaken", Color = Color3.fromRGB(59, 130, 246) }) end)
+
+	local Library = {
+		IsWind = true,
+		WindUI = WindUI,
+		Options = {},
+		Toggles = {},
+		Unloaded = false,
+		DPIScale = 1,
+		unloadFns = {},
+		ignore = {},
+		folder = "YukiSaken/Forsaken",
+	}
+
+	---Show a notification.
+	function Library:Notify(options)
+		options = type(options) == "table" and options or { Title = "YukiSaken", Description = tostring(options) }
+		pcall(function()
+			WindUI:Notify({
+				Title = tostring(options.Title or "YukiSaken"),
+				Content = tostring(options.Description or options.Content or ""),
+				Duration = tonumber(options.Time or options.Duration) or 3,
+				Icon = "bell",
+			})
+		end)
+	end
+
+	function Library:OnUnload(callback)
+		table.insert(self.unloadFns, callback)
+	end
+
+	function Library:Unload()
+		if self.Unloaded then
+			return
+		end
+		self.Unloaded = true
+		for _, callback in ipairs(self.unloadFns) do
+			pcall(callback)
+		end
+		pcall(function() window:Destroy() end)
+	end
+
+	function Library:UpdateColorsUsingRegistry() end
+
+	-- Objects.
+	local Container = {}
+	Container.__index = Container
+
+	local function newObject(kind, idx, value)
+		local object = { Type = kind, Idx = idx, Value = value, changed = {}, setAt = 0 }
+
+		function object:OnChanged(callback)
+			table.insert(self.changed, callback)
+			return self
+		end
+
+		function object:fire(value2)
+			self.Value = value2
+			for _, callback in ipairs(self.changed) do
+				task.spawn(pcall, callback, value2)
+			end
+		end
+
+		function object:SetVisible() end
+
+		function object:SetText(text)
+			self.Text = text
+			if self.element then
+				pcall(function() self.element:SetTitle(text) end)
+			end
+		end
+
+		function object:SetDisabled(disabled)
+			if self.element then
+				pcall(function()
+					if disabled then
+						self.element:Lock()
+					else
+						self.element:Unlock()
+					end
+				end)
+			end
+		end
+
+		if idx then
+			if kind == "Toggle" then
+				Library.Toggles[idx] = object
+			else
+				Library.Options[idx] = object
+			end
+		end
+		return object
+	end
+
+	local function createRaw(container, method, spec)
+		local raw = container.Raw
+		if type(raw[method]) ~= "function" then
+			raw = container.TabRaw
+		end
+		local ok, element = pcall(raw[method], raw, spec)
+		if ok then
+			return element
+		end
+		return nil
+	end
+
+	local function attachChain(object, container)
+		function object:AddKeyPicker(idx, info)
+			return container:attachKeyPicker(self, idx, info)
+		end
+		function object:AddColorPicker(idx, info)
+			return container:attachColorPicker(self, idx, info)
+		end
+		return object
+	end
+
+	function Container:attachKeyPicker(parent, idx, info)
+		info = info or {}
+		local keyName = windKeyName(info.Default)
+		local picker = newObject("KeyPicker", idx, keyName)
+		picker.Mode = info.Mode or "Toggle"
+		picker.Toggled = false
+		picker.held = false
+		picker.clicks = {}
+
+		local function applyKey(newKey, silent)
+			newKey = windKeyName(newKey)
+			if newKey == "" or newKey == "Unknown" then
+				newKey = "None"
+			end
+			if newKey == picker.Value then
+				return
+			end
+			picker.Value = newKey
+			if not silent then
+				if info.ChangedCallback then
+					task.spawn(pcall, info.ChangedCallback, newKey)
+				end
+				for _, callback in ipairs(picker.changed) do
+					task.spawn(pcall, callback, newKey)
+				end
+			end
+			if idx == "MenuKeybind" then
+				pcall(function() window:SetToggleKey(Enum.KeyCode[newKey]) end)
+			end
+		end
+
+		local spec = {
+			Title = tostring(info.Text or (parent and parent.Text) or idx or "Keybind"),
+			Desc = info.Tooltip,
+			Value = keyName ~= "None" and keyName or "RightControl",
+			Callback = function(key)
+				applyKey(key, false)
+			end,
+		}
+		picker.element = createRaw(self, "Keybind", spec)
+		if picker.element == nil then
+			spec.Value = nil
+			picker.element = createRaw(self, "Keybind", spec)
+		end
+		if keyName == "None" then
+			pcall(function() picker.element:Set("None") end)
+		end
+
+		function picker:GetState()
+			if self.Mode == "Hold" then
+				return self.held
+			end
+			if parent and parent.Type == "Toggle" and info.SyncToggleState then
+				return parent.Value == true
+			end
+			return self.Toggled
+		end
+
+		function picker:OnClick(callback)
+			table.insert(self.clicks, callback)
+			return self
+		end
+
+		function picker:SetValue(data)
+			local key, mode = data, nil
+			if type(data) == "table" then
+				key, mode = data[1], data[2]
+			end
+			if mode then
+				self.Mode = mode
+			end
+			applyKey(key, true)
+			pcall(function() self.element:Set(windKeyName(key)) end)
+		end
+
+		local function currentKey()
+			local value = picker.element and picker.element.Value
+			if value ~= nil and windKeyName(value) ~= picker.Value then
+				applyKey(value, false)
+			end
+			return picker.Value
+		end
+
+		local function pressed(input)
+			local key = currentKey()
+			if key == "None" then
+				return false
+			end
+			return input.KeyCode.Name == key or input.UserInputType.Name == key
+		end
+
+		local connections = {}
+		table.insert(connections, userInputService.InputBegan:Connect(function(input, processed)
+			if processed or Library.Unloaded or not pressed(input) then
+				return
+			end
+			if picker.Mode == "Hold" then
+				picker.held = true
+				if parent and parent.Type == "Toggle" and info.SyncToggleState then
+					parent:SetValue(true)
+				end
+				return
+			end
+			if picker.Mode == "Always" then
+				return
+			end
+			if parent and parent.Type == "Toggle" and info.SyncToggleState then
+				parent:SetValue(not parent.Value)
+			else
+				picker.Toggled = not picker.Toggled
+			end
+			local state = picker:GetState()
+			if info.Callback then
+				task.spawn(pcall, info.Callback, state)
+			end
+			for _, callback in ipairs(picker.clicks) do
+				task.spawn(pcall, callback, state)
+			end
+		end))
+		table.insert(connections, userInputService.InputEnded:Connect(function(input)
+			if picker.Mode == "Hold" and picker.held and pressed(input) then
+				picker.held = false
+				if parent and parent.Type == "Toggle" and info.SyncToggleState then
+					parent:SetValue(false)
+				end
+			end
+		end))
+		Library:OnUnload(function()
+			for _, connection in ipairs(connections) do
+				connection:Disconnect()
+			end
+		end)
+		return picker
+	end
+
+	function Container:attachColorPicker(parent, idx, info)
+		info = info or {}
+		local default = typeof(info.Default) == "Color3" and info.Default or Color3.new(1, 1, 1)
+		local picker = newObject("ColorPicker", idx, default)
+		picker.Transparency = info.Transparency or 0
+		local spec = {
+			Title = tostring(info.Title or info.Text or (parent and parent.Text) or idx or "Color"),
+			Desc = info.Tooltip,
+			Default = default,
+			Transparency = info.Transparency,
+			Callback = function(color, transparency)
+				if typeof(color) ~= "Color3" then
+					return
+				end
+				picker.Transparency = transparency or picker.Transparency
+				picker:fire(color)
+				if info.Callback then
+					task.spawn(pcall, info.Callback, color, picker.Transparency)
+				end
+			end,
+		}
+		picker.element = createRaw(self, "Colorpicker", spec)
+		function picker:SetValueRGB(color)
+			self.Value = color
+			pcall(function() self.element:Set(color) end)
+		end
+		function picker:SetValue(color)
+			if typeof(color) == "table" then
+				color = Color3.fromHSV(color[1], color[2], color[3])
+			end
+			self:SetValueRGB(color)
+		end
+		return picker
+	end
+
+	local function toggleOf(self, idx, info, kind)
+		info = info or {}
+		local object = newObject("Toggle", idx, info.Default == true)
+		object.Text = info.Text
+		local function onChange(value)
+			value = value == true
+			if value == object.Value then
+				return
+			end
+			if os.clock() - object.setAt < 0.15 then
+				return
+			end
+			object:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+		object.element = createRaw(self, "Toggle", {
+			Title = tostring(info.Text or idx),
+			Desc = info.Tooltip,
+			Type = kind,
+			Value = object.Value,
+			Default = object.Value,
+			Callback = onChange,
+		})
+		function object:SetValue(value)
+			value = value == true
+			if value == self.Value then
+				return
+			end
+			self.setAt = os.clock()
+			self.Value = value
+			pcall(function() self.element:Set(value) end)
+			self:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+		return attachChain(object, self)
+	end
+
+	function Container:AddToggle(idx, info)
+		return toggleOf(self, idx, info, "Toggle")
+	end
+
+	function Container:AddCheckbox(idx, info)
+		return toggleOf(self, idx, info, "Checkbox")
+	end
+
+	function Container:AddSlider(idx, info)
+		info = info or {}
+		local min, max = tonumber(info.Min) or 0, tonumber(info.Max) or 100
+		if max <= min then
+			max = min + 1
+		end
+		local rounding = tonumber(info.Rounding) or 0
+		local default = math.clamp(tonumber(info.Default) or min, min, max)
+		local object = newObject("Slider", idx, default)
+		object.Text = info.Text
+		object.Min, object.Max = min, max
+		local function onChange(value)
+			value = tonumber(value)
+			if not value then
+				return
+			end
+			value = windRound(math.clamp(value, min, max), rounding)
+			if value == object.Value then
+				return
+			end
+			object:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+		local title = tostring(info.Text or idx)
+		if info.Suffix and info.Suffix ~= "" then
+			title = title .. " (" .. tostring(info.Suffix) .. ")"
+		end
+		object.element = createRaw(self, "Slider", {
+			Title = title,
+			Desc = info.Tooltip,
+			Step = 10 ^ -math.clamp(rounding, 0, 6),
+			Value = { Min = min, Max = max, Default = default },
+			Callback = onChange,
+		})
+		function object:SetValue(value)
+			value = windRound(math.clamp(tonumber(value) or self.Value, min, max), rounding)
+			if value == self.Value then
+				return
+			end
+			self.setAt = os.clock()
+			self.Value = value
+			pcall(function() self.element:Set(value) end)
+			self:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+		return object
+	end
+
+	function Container:AddDropdown(idx, info)
+		info = info or {}
+		local values = info.Values or {}
+		local multi = info.Multi == true
+		local object = newObject("Dropdown", idx, nil)
+		object.Text = info.Text
+		object.Values = values
+		object.Multi = multi
+
+		local initial
+		if multi then
+			initial = {}
+			local list = {}
+			if type(info.Default) == "table" then
+				for key, value in pairs(info.Default) do
+					local name = type(key) == "number" and (type(value) == "string" and value or values[value]) or (value and key)
+					if name then
+						initial[name] = true
+						table.insert(list, name)
+					end
+				end
+			end
+			object.Value = initial
+			object.list = list
+		else
+			if type(info.Default) == "number" then
+				initial = values[info.Default]
+			elseif type(info.Default) == "string" then
+				initial = info.Default
+			end
+			object.Value = initial
+		end
+
+		local function onChange(value)
+			if multi then
+				local set = {}
+				if type(value) == "table" then
+					for key, item in pairs(value) do
+						local name = type(item) == "table" and item.Title or item
+						if type(key) == "string" and item == true then
+							set[key] = true
+						elseif type(name) == "string" then
+							set[name] = true
+						end
+					end
+				end
+				object:fire(set)
+				if info.Callback then
+					task.spawn(pcall, info.Callback, set)
+				end
+				return
+			end
+			if type(value) == "table" then
+				value = value.Title or value[1]
+			end
+			if value == object.Value then
+				return
+			end
+			object:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+
+		object.element = createRaw(self, "Dropdown", {
+			Title = tostring(info.Text or idx),
+			Desc = info.Tooltip,
+			Values = values,
+			Value = multi and object.list or initial,
+			Default = multi and object.list or initial,
+			Multi = multi,
+			AllowNone = true,
+			Callback = onChange,
+		})
+
+		function object:SetValues(list)
+			self.Values = list
+			pcall(function() self.element:Refresh(list) end)
+		end
+
+		function object:SetValue(value)
+			if multi then
+				local set, list = {}, {}
+				for key, item in pairs(type(value) == "table" and value or {}) do
+					local name = type(key) == "number" and item or (item and key)
+					if name then
+						set[name] = true
+						table.insert(list, name)
+					end
+				end
+				self.setAt = os.clock()
+				self.Value = set
+				pcall(function() self.element:Select(list) end)
+				self:fire(set)
+				if info.Callback then
+					task.spawn(pcall, info.Callback, set)
+				end
+				return
+			end
+			if type(value) == "number" then
+				value = self.Values[value]
+			end
+			if value == self.Value then
+				return
+			end
+			self.setAt = os.clock()
+			self.Value = value
+			pcall(function() self.element:Select(value) end)
+			self:fire(value)
+			if info.Callback then
+				task.spawn(pcall, info.Callback, value)
+			end
+		end
+		return object
+	end
+
+	function Container:AddInput(idx, info)
+		info = info or {}
+		local object = newObject("Input", idx, tostring(info.Default or ""))
+		object.Text = info.Text
+		object.element = createRaw(self, "Input", {
+			Title = tostring(info.Text or idx),
+			Desc = info.Tooltip,
+			Value = object.Value,
+			Default = object.Value,
+			Placeholder = tostring(info.Placeholder or ""),
+			Callback = function(value)
+				value = tostring(value or "")
+				if info.Numeric then
+					value = value:gsub("[^%d%.%-]", "")
+				end
+				object:fire(value)
+				if info.Callback then
+					task.spawn(pcall, info.Callback, value)
+				end
+			end,
+		})
+		function object:SetValue(value)
+			value = tostring(value or "")
+			self.Value = value
+			pcall(function() self.element:Set(value) end)
+		end
+		return object
+	end
+
+	function Container:AddButton(info, func)
+		if type(info) == "string" then
+			info = { Text = info, Func = func }
+		end
+		info = info or {}
+		local object = newObject("Button", nil, nil)
+		object.Text = info.Text
+		object.element = createRaw(self, "Button", {
+			Title = tostring(info.Text or "Button"),
+			Desc = info.Tooltip,
+			Callback = function()
+				if info.Func then
+					task.spawn(pcall, info.Func)
+				end
+			end,
+		})
+		function object:AddButton(sub, subFunc)
+			return self.container:AddButton(sub, subFunc)
+		end
+		object.container = self
+		return object
+	end
+
+	function Container:AddLabel(text, wrap)
+		if type(text) == "table" then
+			text = text.Text
+		end
+		local object = newObject("Label", nil, nil)
+		object.Text = tostring(text or "")
+		object.element = createRaw(self, "Paragraph", { Title = object.Text == "" and " " or object.Text })
+		function object:SetText(newText)
+			self.Text = tostring(newText or "")
+			pcall(function() self.element:SetTitle(self.Text == "" and " " or self.Text) end)
+		end
+		return attachChain(object, self)
+	end
+
+	function Container:AddDivider()
+		createRaw(self, "Divider", {})
+	end
+
+	function Container:AddProgress() end
+
+	function Container:Resize() end
+
+	-- Sections.
+	function Container:makeSection(title)
+		local raw
+		local ok, section = pcall(function()
+			return self.TabRaw:Section({ Title = title, Opened = true })
+		end)
+		raw = ok and section or self.TabRaw
+		local container = setmetatable({ Raw = raw, TabRaw = self.TabRaw, Title = title, children = {} }, Container)
+
+		function container:SetVisible(visible)
+			local frame = windFrameCache[self]
+			if frame == nil then
+				frame = windFindFrame(self.Title) or false
+				windFrameCache[self] = frame
+			end
+			if frame then
+				frame.Visible = visible == true
+			end
+			self.visible = visible == true
+		end
+
+		function container:AddDependencyBox()
+			windSectionCount = windSectionCount + 1
+			local box = self.owner:makeSection(self.Title .. " settings " .. windSectionCount)
+			box.deps = {}
+			function box:SetupDependencies(list)
+				local first = list[1]
+				if first and type(first[2]) == "string" then
+					local newTitle = first[2] .. " Settings"
+					local okTitle = pcall(function() self.Raw:SetTitle(newTitle) end)
+					if okTitle then
+						self.Title = newTitle
+					end
+				end
+				local function refresh()
+					local show = true
+					for _, dependency in ipairs(list) do
+						local object, expected = dependency[1], dependency[2]
+						if not object or object.Value ~= expected then
+							show = false
+						end
+					end
+					self:SetVisible(show)
+				end
+				for _, dependency in ipairs(list) do
+					if dependency[1] then
+						dependency[1]:OnChanged(refresh)
+					end
+				end
+				task.defer(refresh)
+			end
+			return box
+		end
+
+		container.owner = self.owner or self
+		return container
+	end
+
+	-- Tabs.
+	local function newTab(title, icon)
+		local okTab, tabRaw = pcall(function()
+			return window:Tab({ Title = title, Icon = icon })
+		end)
+		if not okTab or not tabRaw then
+			return nil
+		end
+		local tab = setmetatable({ Raw = tabRaw, TabRaw = tabRaw, Title = title }, Container)
+		tab.owner = tab
+
+		local function groupbox(self, name)
+			local section = self:makeSection(name)
+			section.owner = self
+			return section
+		end
+
+		function tab:AddLeftGroupbox(name)
+			return groupbox(self, name)
+		end
+
+		function tab:AddRightGroupbox(name)
+			return groupbox(self, name)
+		end
+
+		local function tabbox(self, name)
+			local box = { Title = name, sections = {} }
+			function box:AddTab(tabName)
+				local title2 = (tabName == name) and name or (name .. " | " .. tabName)
+				local section = groupbox(self.parent, title2)
+				table.insert(self.sections, section)
+				return section
+			end
+			function box:SetVisible(visible)
+				for _, section in ipairs(self.sections) do
+					section:SetVisible(visible)
+				end
+			end
+			box.parent = self
+			return box
+		end
+
+		function tab:AddLeftTabbox(name)
+			return tabbox(self, name)
+		end
+
+		function tab:AddRightTabbox(name)
+			return tabbox(self, name)
+		end
+
+		return tab
+	end
+
+	local Window = {}
+	function Window:AddTab(title, icon)
+		return newTab(title, icon)
+	end
+	function Window:Destroy()
+		Library:Unload()
+	end
+
+	-- Settings: theme and configs.
+	function Library:BuildThemeSection(tab)
+		local box = tab:AddRightGroupbox("Theme")
+		box:AddDropdown("WindTheme", {
+			Text = "Theme",
+			Values = { "Ocean", "Midnight", "Cyan", "Dark", "Light", "Indigo", "Sky" },
+			Default = "Ocean",
+			Callback = function(name)
+				pcall(function() WindUI:SetTheme(name) end)
+			end,
+		})
+		self.ignore.WindTheme = true
+	end
+
+	local function encodeValue(object)
+		local value = object.Value
+		if typeof(value) == "Color3" then
+			return { c = { value.R, value.G, value.B } }
+		end
+		if object.Type == "Dropdown" or type(value) == "string" or type(value) == "number" or type(value) == "boolean" or type(value) == "table" then
+			return value
+		end
+		return nil
+	end
+
+	local function configPath(self, name)
+		return self.folder .. "/" .. name .. ".json"
+	end
+
+	function Library:SaveConfig(name)
+		if not name or name == "" then
+			return false
+		end
+		local data = {}
+		for idx, object in pairs(self.Toggles) do
+			if not self.ignore[idx] then
+				data[idx] = object.Value
+			end
+		end
+		for idx, object in pairs(self.Options) do
+			if not self.ignore[idx] and object.Type ~= "Button" then
+				local encoded = encodeValue(object)
+				if encoded ~= nil then
+					data[idx] = encoded
+				end
+			end
+		end
+		local ok = pcall(function()
+			for _, folder in ipairs({ "YukiSaken", self.folder }) do
+				if not isfolder(folder) then
+					makefolder(folder)
+				end
+			end
+			writefile(configPath(self, name), httpService:JSONEncode(data))
+		end)
+		return ok
+	end
+
+	function Library:LoadConfig(name)
+		local ok, data = pcall(function()
+			return httpService:JSONDecode(readfile(configPath(self, name)))
+		end)
+		if not ok or type(data) ~= "table" then
+			return false
+		end
+		for idx, value in pairs(data) do
+			local object = self.Toggles[idx] or self.Options[idx]
+			if object and not self.ignore[idx] then
+				pcall(function()
+					if type(value) == "table" and value.c then
+						object:SetValueRGB(Color3.new(value.c[1], value.c[2], value.c[3]))
+					elseif object.Type == "KeyPicker" then
+						object:SetValue({ value, object.Mode })
+					else
+						object:SetValue(value)
+					end
+				end)
+			end
+		end
+		return true
+	end
+
+	function Library:ListConfigs()
+		local names = {}
+		pcall(function()
+			for _, path in ipairs(listfiles(self.folder)) do
+				local name = tostring(path):match("([^/\\]+)%.json$")
+				if name then
+					table.insert(names, name)
+				end
+			end
+		end)
+		return names
+	end
+
+	function Library:LoadAutoloadConfig()
+		local ok, name = pcall(function()
+			return readfile(self.folder .. "/autoload.txt")
+		end)
+		if ok and name and name ~= "" then
+			self:LoadConfig(name)
+		end
+	end
+
+	function Library:BuildConfigSection(tab)
+		local box = tab:AddLeftGroupbox("Configuration")
+		local nameInput = box:AddInput("WindConfigName", { Text = "Config name", Placeholder = "default" })
+		local list = box:AddDropdown("WindConfigList", { Text = "Configs", Values = self:ListConfigs() })
+		self.ignore.WindConfigName = true
+		self.ignore.WindConfigList = true
+		local function currentName()
+			local name = nameInput.Value
+			if not name or name == "" then
+				name = list.Value
+			end
+			return name
+		end
+		box:AddButton({
+			Text = "Create / Save config",
+			Func = function()
+				local name = currentName()
+				if name and self:SaveConfig(name) then
+					list:SetValues(self:ListConfigs())
+					self:Notify({ Title = "Config", Description = "Saved " .. name })
+				end
+			end,
+		})
+		box:AddButton({
+			Text = "Load config",
+			Func = function()
+				local name = currentName()
+				if name and self:LoadConfig(name) then
+					self:Notify({ Title = "Config", Description = "Loaded " .. name })
+				end
+			end,
+		})
+		box:AddButton({
+			Text = "Set as autoload",
+			Func = function()
+				local name = currentName()
+				if name then
+					pcall(function()
+						writefile(self.folder .. "/autoload.txt", name)
+					end)
+					self:Notify({ Title = "Config", Description = "Autoload: " .. name })
+				end
+			end,
+		})
+		box:AddButton({
+			Text = "Refresh list",
+			Func = function()
+				list:SetValues(self:ListConfigs())
+			end,
+		})
+	end
+
+	return Library, Window
+end
+
+
+-- Build the WindUI window, retrying a few times.
+local Library, Window
+for _ = 1, 3 do
+	local okWind, windLib, windWindow = pcall(buildWindUI, MENU_KEY)
+	if okWind and windLib then
+		Library, Window = windLib, windWindow
+		break
+	end
+	task.wait(1)
+end
+
+if not Library then
+	return warn("[YukiSaken] WindUI failed to load.")
 end
 
 ---Require a game module without leaking the executor environment.
@@ -117,25 +1104,6 @@ local function safeRequire(moduleScript)
 
 	return result
 end
-
-local Window = Library:CreateWindow({
-	Title = "YukiSaken",
-	Footer = "Forsaken",
-	Size = UDim2.fromOffset(800, 600),
-	Font = Enum.Font.Gotham,
-	EnableSidebarResize = true,
-	EnableCompacting = true,
-	SidebarCompactWidth = 48,
-	Center = true,
-	AutoShow = true,
-	Resizable = true,
-	GlobalSearch = true,
-	NotifySide = "Right",
-	ShowCustomCursor = false,
-	ShowMobileButtons = true,
-	MobileButtonsSide = "Left",
-	ToggleKeybind = MENU_KEY,
-})
 
 Host.Lib = Library
 Host.Window = Window
@@ -2352,7 +3320,7 @@ windUI:OnUnload(oceanUI.stop)
 
 function oceanUI.fitWindow()
   local camera = workspaceService.CurrentCamera
-  if not camera then return end
+  if not camera or windUI.IsWind then return end
   local scale = windUI.DPIScale or 1
   local available = camera.ViewportSize
   local frame = v1PRBLOCKWindow.MainFrame
@@ -10037,8 +11005,16 @@ do
     veeSk8Turn = math.clamp(tonumber(v2.get("veeSk8Turn", 5.0)) or 5.0, 1.0, 15.0),
     veeWallRebound = EXPERIMENTAL_ON.Veeronica and (v2.get("veeWallRebound", false) and true or false) or false,
     veeAutoPhase = EXPERIMENTAL_ON.Veeronica and (v2.get("veeAutoPhase", false) and true or false) or false,
+    veeTrickInt = math.clamp(tonumber(v2.get("veeTrickInt", 0.3)) or 0.3, 0.1, 1.0),
+    veePhaseDelay = math.clamp(tonumber(v2.get("veePhaseDelay", 0.12)) or 0.12, 0.03, 0.5),
+    veePhaseRange = math.clamp(tonumber(v2.get("veePhaseRange", 300)) or 300, 20, 300),
+    veeStamVal = math.clamp(tonumber(v2.get("veeStamVal", 10)) or 10, 0, 20),
     m1AimBound = false,
     m1AimUntil = 0,
+    m1Smooth = math.clamp(tonumber(v2.get("m1AimSmooth", 0)) or 0, 0, 0.95),
+    m1Dur = math.clamp(tonumber(v2.get("m1AimDur", 0.42)) or 0.42, 0.1, 1.2),
+    m1Range = math.clamp(tonumber(v2.get("m1AimRange", 15)) or 15, 5, 30),
+    m1Lead = math.clamp(tonumber(v2.get("m1AimLead", 0)) or 0, 0, 0.5),
     crystalCharging = false,
     crystalChargeStartAt = 0,
     crystalThrowUntil = 0,
@@ -10302,8 +11278,8 @@ do
       cfgTbl.Sk8PhaseBounceEnabled = orig.PhaseBounce
     end
     if alive and ext.veeTrickStam then
-      cfgTbl.Sk8TrickStamina = orig.TrickStam
-      cfgTbl.Sk8TrickStaminaNerfed = orig.TrickStam
+      cfgTbl.Sk8TrickStamina = ext.veeStamVal
+      cfgTbl.Sk8TrickStaminaNerfed = ext.veeStamVal
     else
       cfgTbl.Sk8TrickStamina = orig.TrickStam
       cfgTbl.Sk8TrickStaminaNerfed = orig.TrickStamNerfed
@@ -10438,7 +11414,7 @@ do
     end
   end
 
-  local function stepKillerM1Aim()
+  local function stepKillerM1Aim(delta)
     if not __PLUS_GEN_ALIVE or _G.__CS_KILLED or not ext.killerM1Aim or os.clock() > ext.m1AimUntil then
       stopKillerM1Aim()
       return
@@ -10459,12 +11435,12 @@ do
     if locked and locked.Parent then
       local tModel = locked.Parent
       local tHum = tModel:FindFirstChildOfClass("Humanoid")
-      if tModel.Parent and tModel.Parent.Name == "Survivors" and not tModel:GetAttribute("Undetectable") and tHum and tHum.Health > 0 and (locked.Position - myHrp.Position).Magnitude <= 16.5 then
+      if tModel.Parent and tModel.Parent.Name == "Survivors" and not tModel:GetAttribute("Undetectable") and tHum and tHum.Health > 0 and (locked.Position - myHrp.Position).Magnitude <= ext.m1Range + 1.5 then
         targetHrp = locked
       end
     end
     if not targetHrp then
-      targetHrp = findNearestLivingSurvivor(myHrp.Position, 15)
+      targetHrp = findNearestLivingSurvivor(myHrp.Position, ext.m1Range)
       ext.m1LockedTarget = targetHrp
     end
     if not targetHrp then
@@ -10473,11 +11449,22 @@ do
       end
       return
     end
-    local flat = Vector3.new(targetHrp.Position.X - myHrp.Position.X, 0, targetHrp.Position.Z - myHrp.Position.Z)
+    local aimPos = targetHrp.Position
+    if ext.m1Lead > 0 then
+      local vel = targetHrp.AssemblyLinearVelocity
+      aimPos = aimPos + Vector3.new(vel.X, 0, vel.Z) * ext.m1Lead
+    end
+    local flat = Vector3.new(aimPos.X - myHrp.Position.X, 0, aimPos.Z - myHrp.Position.Z)
     if flat.Magnitude > 0.05 then
       a724RotLock(hum, "killer_m1")
       pcall(function() myHrp.AssemblyAngularVelocity = Vector3.zero end)
-      myHrp.CFrame = CFrame.lookAt(myHrp.Position, Vector3.new(targetHrp.Position.X, myHrp.Position.Y, targetHrp.Position.Z))
+      local goal = CFrame.lookAt(myHrp.Position, Vector3.new(aimPos.X, myHrp.Position.Y, aimPos.Z))
+      if ext.m1Smooth > 0 then
+        -- Frame-rate independent turn so a higher smoothness looks more human.
+        local alpha = 1 - ext.m1Smooth ^ (math.clamp(tonumber(delta) or 1 / 60, 0.001, 0.1) * 60)
+        goal = myHrp.CFrame:Lerp(goal, alpha)
+      end
+      myHrp.CFrame = goal
     end
   end
 
@@ -10491,8 +11478,8 @@ do
     if not ext.m1AimBound then
       ext.m1LockedTarget = nil
     end
-    ext.m1AimUntil = os.clock() + 0.42
-    stepKillerM1Aim()
+    ext.m1AimUntil = os.clock() + ext.m1Dur
+    stepKillerM1Aim(1 / 60)
     if not ext.m1AimBound and ext.m1AimUntil > os.clock() then
       ext.m1AimBound = true
       pcall(function()
@@ -11048,7 +12035,7 @@ do
     local now0 = os.clock()
     if now0 - (ext.veeLastPhaseAt or 0) < 1.0 then return end
     ext.veePhasePending = true
-    task.delay(0.12, function()
+    task.delay(ext.veePhaseDelay, function()
       ext.veePhasePending = false
       if not (__PLUS_GEN_ALIVE and not _G.__CS_KILLED and ext.veeAutoPhase) then return end
       if ext.veePhaseFiredThisSk8 or ext.veePhaseSessionId ~= sessionId then return end
@@ -11072,6 +12059,8 @@ do
       local myHrp = ch:FindFirstChild("HumanoidRootPart")
       local killerModel = findNearestLivingKillerModel(myHrp and myHrp.Position)
       if not killerModel then return end
+      local kRoot = killerModel:FindFirstChild("HumanoidRootPart")
+      if myHrp and kRoot and (kRoot.Position - myHrp.Position).Magnitude > ext.veePhaseRange then return end
       if not ext.netMod then
         pcall(function()
           ext.netMod = require(replicatedStorage.Modules.Network.Network)
@@ -11148,7 +12137,7 @@ do
       local hl = (insts and insts.Sk8Highlight) or ch:FindFirstChild("Sk8Highlight")
       if hl and hl:IsA("Highlight") and hl.Adornee == (act.Rig or ch) then
         local now = os.clock()
-        if now - (ext.veeLastTrickAt or 0) >= 0.30 then
+        if now - (ext.veeLastTrickAt or 0) >= ext.veeTrickInt then
           ext.veeLastTrickAt = now
           fireVeeTrickInput()
         end
@@ -11514,6 +12503,57 @@ do
     end,
   })
 
+  dodgeM1Sec.m1:AddSlider("KillerM1AimSmooth", {
+    Text = "Smoothness",
+    Min = 0,
+    Max = 0.95,
+    Default = ext.m1Smooth,
+    Rounding = 2,
+    Tooltip = "0 snaps to the survivor. Higher turns slower and looks more legit.",
+    Callback = function(v)
+      if uiBoot then return end
+      ext.m1Smooth = v
+      v2.set("m1AimSmooth", v)
+    end,
+  })
+  dodgeM1Sec.m1:AddSlider("KillerM1AimDur", {
+    Text = "Duration (s)",
+    Min = 0.1,
+    Max = 1.2,
+    Default = ext.m1Dur,
+    Rounding = 2,
+    Callback = function(v)
+      if uiBoot then return end
+      ext.m1Dur = v
+      v2.set("m1AimDur", v)
+    end,
+  })
+  dodgeM1Sec.m1:AddSlider("KillerM1AimRange", {
+    Text = "Range",
+    Min = 5,
+    Max = 30,
+    Default = ext.m1Range,
+    Rounding = 0,
+    Callback = function(v)
+      if uiBoot then return end
+      ext.m1Range = v
+      v2.set("m1AimRange", v)
+    end,
+  })
+  dodgeM1Sec.m1:AddSlider("KillerM1AimLead", {
+    Text = "Lead / Prediction (s)",
+    Min = 0,
+    Max = 0.5,
+    Default = ext.m1Lead,
+    Rounding = 2,
+    Tooltip = "Aims ahead of a moving survivor.",
+    Callback = function(v)
+      if uiBoot then return end
+      ext.m1Lead = v
+      v2.set("m1AimLead", v)
+    end,
+  })
+
   local survSelectBox = survTab:AddLeftGroupbox("Survivor Selector", "users")
   local guestTabbox = combatTab:AddLeftTabbox("Guest 1337")
   local guestPunchTab = guestTabbox:AddTab("Punch")
@@ -11529,6 +12569,10 @@ do
   end
 
   local function setTabboxHolderVisible(tb, firstSubTab, vis)
+    if tb and type(tb.SetVisible) == "function" then
+      pcall(tb.SetVisible, tb, vis == true)
+      return
+    end
     pcall(function()
       local h = (tb and (rawget(tb, "Holder") or rawget(tb, "BoxHolder") or rawget(tb, "Main")))
       if not (typeof(h) == "Instance" and h:IsA("GuiObject")) and firstSubTab then
@@ -11612,6 +12656,55 @@ do
       Callback = function(v)
         if uiBoot then return end
         pcall(function() _G.CS_COMBAT_EXT.setVeeTrickStam(v) end)
+      end,
+    })
+    CFG_UI["VeeStamVal"] = veeSec:AddSlider("VeeStamVal", {
+      Text = "Trick Stamina Value",
+      Min = 0,
+      Max = 20,
+      Default = ext.veeStamVal,
+      Rounding = 0,
+      Callback = function(n)
+        if uiBoot then return end
+        ext.veeStamVal = n
+        v2.set("veeStamVal", n)
+        if ext.veeTrickStam then pcall(syncVeeronicaConfigs, false) end
+      end,
+    })
+    CFG_UI["VeeTrickInt"] = veeSec:AddSlider("VeeTrickInt", {
+      Text = "Auto Trick Interval (s)",
+      Min = 0.1,
+      Max = 1.0,
+      Default = ext.veeTrickInt,
+      Rounding = 2,
+      Callback = function(n)
+        if uiBoot then return end
+        ext.veeTrickInt = n
+        v2.set("veeTrickInt", n)
+      end,
+    })
+    CFG_UI["VeePhaseDelay"] = veeSec:AddSlider("VeePhaseDelay", {
+      Text = "Phase Delay (s)",
+      Min = 0.03,
+      Max = 0.5,
+      Default = ext.veePhaseDelay,
+      Rounding = 2,
+      Callback = function(n)
+        if uiBoot then return end
+        ext.veePhaseDelay = n
+        v2.set("veePhaseDelay", n)
+      end,
+    })
+    CFG_UI["VeePhaseRange"] = veeSec:AddSlider("VeePhaseRange", {
+      Text = "Phase Max Range",
+      Min = 20,
+      Max = 300,
+      Default = ext.veePhaseRange,
+      Rounding = 0,
+      Callback = function(n)
+        if uiBoot then return end
+        ext.veePhaseRange = n
+        v2.set("veePhaseRange", n)
       end,
     })
     CFG_UI["VeeSk8Ctrl"] = veeSec:AddToggle("VeeSk8Ctrl", {
@@ -30134,34 +31227,25 @@ do
 		Text = "Unload",
 		Func = unload,
 	})
-	Library.ToggleKeybind = Library.Options.MenuKeybind
+	Library.ignore.MenuKeybind = true
+	Library:BuildThemeSection(settingsTab)
+	Library:BuildConfigSection(settingsTab)
 
-	if ThemeManager and SaveManager then
-		ThemeManager:SetLibrary(Library)
-		SaveManager:SetLibrary(Library)
-		SaveManager:IgnoreThemeSettings()
-		SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-		ThemeManager:SetFolder(CONFIG_FOLDER)
-		SaveManager:SetFolder(CONFIG_FOLDER .. "/Forsaken")
-		SaveManager:BuildConfigSection(settingsTab)
-		ThemeManager:ApplyToTab(settingsTab)
-
-		-- Wait for the modules to finish booting before restoring a saved config.
-		task.delay(1.0, function()
-			for _, toggle in pairs(Library.Toggles) do
-				if toggle.Value == true then
-					pcall(toggle.SetValue, toggle, false)
-				end
+	-- Wait for the modules to finish booting before restoring a saved config.
+	task.delay(1.0, function()
+		for _, toggle in pairs(Library.Toggles) do
+			if toggle.Value == true then
+				pcall(toggle.SetValue, toggle, false)
 			end
-		end)
-		task.delay(1.5, function()
-			if not Host.unloaded then
-				pcall(function()
-					SaveManager:LoadAutoloadConfig()
-				end)
-			end
-		end)
-	end
+		end
+	end)
+	task.delay(1.5, function()
+		if not Host.unloaded then
+			pcall(function()
+				Library:LoadAutoloadConfig()
+			end)
+		end
+	end)
 end
 
 Host.notify("YukiSaken", "Loaded. Press K to toggle the menu.")
