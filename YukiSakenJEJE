@@ -10041,7 +10041,7 @@ do
     })
 
     -- Azure Kick / Break Character: sends the grabbed target's mouse far below the map.
-    local azKick = { on = false, hooked = false, lastAt = -math.huge }
+    local azKick = { on = false, hooked = false, lastAt = -math.huge, depth = 50 }
     local function installAzKick()
       if azKick.hooked then return end
       local net = ka.netMod
@@ -10070,7 +10070,7 @@ do
                 end
               end)
               azKick.lastAt = os.clock()
-              local target = root.Position - Vector3.new(0, 7000, 0)
+              local target = root.Position - Vector3.new(0, azKick.depth, 0)
               if isDot then
                 kind = target
               else
@@ -10091,6 +10091,14 @@ do
         azKick.on = v and true or false
         if azKick.on then installAzKick() end
       end,
+    })
+    CFG_UI["AzKickDepth"] = azSec:AddSlider("AzKickDepth", {
+      Text = "Kick Depth (studs)",
+      Min = 10,
+      Max = 7000,
+      Default = azKick.depth,
+      Rounding = 0,
+      Callback = function(v) azKick.depth = v end,
     })
     table.insert(Host.cleanup, function() azKick.on = false end)
 
@@ -31127,6 +31135,201 @@ table.insert(Host.cleanup, disable)
 
 end
 
+-- Module: yukiXmas.
+local function yukiXmasModule(...)
+local Host = ...
+
+-- Services.
+local playersService = game:GetService("Players")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local runService = game:GetService("RunService")
+
+-- Constants.
+local localPlayer = playersService.LocalPlayer
+local EFFECT_FOLDERS = { "KillerExclusive", "SurvivorExclusive", "EventExclusive" }
+
+-- State.
+local Xmas = {
+	upsidedown = { on = false, saved = {}, module = nil },
+	icy = { on = false, saved = {}, conns = {}, added = nil },
+}
+
+---Find a status effect module by name.
+---@param name string
+local function findEffectModule(name)
+	local modules = replicatedStorage:FindFirstChild("Modules")
+	local effects = modules and modules:FindFirstChild("Schematics")
+	effects = effects and effects:FindFirstChild("StatusEffects")
+	if not effects then
+		return nil
+	end
+	local direct = effects:FindFirstChild(name)
+	if direct then
+		return direct
+	end
+	for _, folderName in ipairs(EFFECT_FOLDERS) do
+		local folder = effects:FindFirstChild(folderName)
+		local target = folder and folder:FindFirstChild(name)
+		if target then
+			return target
+		end
+	end
+	return nil
+end
+
+---Require a game module with a low identity so our environment is not exposed.
+---@param module Instance
+local function safeRequire(module)
+	local identity = getthreadidentity and getthreadidentity() or 8
+	if setthreadidentity then
+		setthreadidentity(2)
+	end
+	local ok, result = pcall(require, module)
+	if setthreadidentity then
+		setthreadidentity(identity)
+	end
+	if ok and type(result) == "table" then
+		return result
+	end
+	return nil
+end
+
+local function setUpsidedown(value)
+	local state = Xmas.upsidedown
+	if value == state.on then
+		return
+	end
+	state.on = value
+	if not value then
+		local moduleTable = state.module
+		if moduleTable then
+			for key, original in pairs(state.saved) do
+				moduleTable[key] = original
+			end
+		end
+		table.clear(state.saved)
+		return
+	end
+	local module = findEffectModule("Upsidedown")
+	local moduleTable = module and safeRequire(module)
+	if not moduleTable then
+		return
+	end
+	state.module = moduleTable
+	local noop = function() end
+	for key, entry in pairs(moduleTable) do
+		if type(entry) == "function" then
+			state.saved[key] = entry
+			moduleTable[key] = noop
+		end
+	end
+end
+
+---Undo the icy feet movement lock.
+local function clearIcyFeet()
+	for index = 1, 100 do
+		pcall(runService.UnbindFromRenderStep, runService, "IcyFeet" .. index)
+	end
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid and not humanoid.AutoRotate and not humanoid.Sit then
+		humanoid.AutoRotate = true
+	end
+end
+
+local function disconnectIcy()
+	for _, connection in ipairs(Xmas.icy.conns) do
+		connection:Disconnect()
+	end
+	table.clear(Xmas.icy.conns)
+end
+
+local function setupIcyCharacter(character)
+	disconnectIcy()
+	if not character or not Xmas.icy.on then
+		return
+	end
+	local conns = Xmas.icy.conns
+	if character:GetAttribute("AbilityInputDelay") ~= nil then
+		character:SetAttribute("AbilityInputDelay", nil)
+	end
+	table.insert(conns, character:GetAttributeChangedSignal("AbilityInputDelay"):Connect(function()
+		if character:GetAttribute("AbilityInputDelay") ~= nil then
+			character:SetAttribute("AbilityInputDelay", nil)
+		end
+	end))
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		table.insert(conns, humanoid:GetPropertyChangedSignal("AutoRotate"):Connect(function()
+			if not humanoid.AutoRotate and not humanoid.Sit then
+				clearIcyFeet()
+			end
+		end))
+	end
+end
+
+local function patchEffect(name, onApplied)
+	local module = findEffectModule(name)
+	local moduleTable = module and safeRequire(module)
+	if not moduleTable then
+		return
+	end
+	Xmas.icy.saved[name] = { table = moduleTable, applied = moduleTable.Applied, removed = moduleTable.Removed }
+	moduleTable.Applied = function(...)
+		if onApplied then
+			onApplied(...)
+		end
+	end
+	moduleTable.Removed = function() end
+end
+
+local function setIcy(value)
+	local state = Xmas.icy
+	if value == state.on then
+		return
+	end
+	state.on = value
+	if not value then
+		disconnectIcy()
+		if state.added then
+			state.added:Disconnect()
+			state.added = nil
+		end
+		for _, entry in pairs(state.saved) do
+			entry.table.Applied = entry.applied
+			entry.table.Removed = entry.removed
+		end
+		table.clear(state.saved)
+		return
+	end
+	patchEffect("IcyFeet", clearIcyFeet)
+	patchEffect("FrozenHands")
+	setupIcyCharacter(localPlayer.Character)
+	state.added = localPlayer.CharacterAdded:Connect(setupIcyCharacter)
+end
+
+-- Interface.
+do
+	local box = Host.Tabs.Anti:AddLeftGroupbox("Christmas Event", "gift")
+	box:AddToggle("AntiUpsidedown", {
+		Text = "Anti Upsidedown",
+		Default = false,
+		Callback = setUpsidedown,
+	})
+	box:AddToggle("AntiIcyFeet", {
+		Text = "Anti Icy Feet / Frozen Hands",
+		Default = false,
+		Callback = setIcy,
+	})
+end
+
+table.insert(Host.cleanup, function()
+	setUpsidedown(false)
+	setIcy(false)
+end)
+
+end
+
 -- Load the feature modules.
 runModule("VexSaken", vexModule)
 runModule("Core A", coreAModule)
@@ -31150,6 +31353,7 @@ runModule("Yuki Auto Spawn Protect", yukiAspModule)
 runModule("Yuki LMS Music", yukiLmsModule)
 runModule("Yuki Dodge", yukiDodgeModule)
 runModule("Yuki Gift ESP", yukiGiftModule)
+runModule("Yuki Xmas Anti", yukiXmasModule)
 
 -- Menu keybind, themes and configs.
 do
